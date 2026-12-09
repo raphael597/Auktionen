@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#f4f3f0">
+  <title>Anmelden · Baumauktion</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/admin-login.js"></script>
+</head>
+<body class="signin-page">
+  <main class="signin">
+    <section class="signin-card" aria-labelledby="signin-title">
+      <a class="brand signin-brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6.5 10H9l-5 7h16l-5-7h2.5L12 3Zm0 14v4"/></svg>
+        </span>
+        Baumauktion
+      </a>
+      <h1 id="signin-title">Auktionsleitung</h1>
+      <p class="muted">Melde dich mit dem Admin-Passwort an.</p>
+      <form class="stack-form" id="staff-signin" action="/api/admin/login" method="post">
+        <div class="field">
+          <label for="staff-password">Passwort</label>
+          <div class="signin-password">
+            <input id="staff-password" type="password" name="password" autocomplete="current-password" required>
+            <button type="button" class="text-button underlined" id="toggle-password">Anzeigen</button>
+          </div>
+        </div>
+        <p id="signin-message" class="notice notice--error" role="alert" hidden></p>
+        <button type="submit" class="button button--primary form-submit">Anmelden</button>
+      </form>
+      <a href="/" class="back-link signin-back">← Zum Katalog</a>
+    </section>
+  </main>
+</body>
+</html>

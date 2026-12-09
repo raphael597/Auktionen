@@ -4,8 +4,13 @@
 !index.html
 !app.js
 !style.css
+!admin-login.html
+!admin-login.js
+!admin-qr.js
 !assets/
 !assets/auction-hero.webp
 !assets/demo-nordmann-*.jpg
 !assets/schibsted-grotesk.woff2
 !assets/schibsted-OFL.txt
+!assets/jsqr.js
+!assets/jsqr-LICENSE.txt

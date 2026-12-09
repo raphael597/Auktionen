@@ -7,6 +7,7 @@ const modalContent = $('#modal-content');
 const dismiss = $('#dismiss');
 const live = $('#live');
 const isAdmin = location.pathname === '/admin';
+const isPresentation = location.pathname === '/anzeige';
 const lotId = Number(location.pathname.split('/')[2]) || 0;
 const maxPhotos = 8;
 const maxPhotoBytes = 8_000_000;
@@ -65,12 +66,32 @@ let retryTimer;
 let refreshRequested = false;
 let streamReady = false;
 let streamWatchdog;
+let scanner;
 
 if (isAdmin) {
   document.title = 'Auktionsleitung · Baumauktion';
   document.body.classList.add('admin');
   $('#catalog-link').hidden = false;
   $('#catalog-link').insertAdjacentHTML('beforeend', icon('arrow'));
+}
+if (isPresentation) {
+  document.title = 'Live-Anzeige · Baumauktion';
+  document.body.classList.add('presentation');
+  if (document.fullscreenEnabled) {
+    $('.header-end').insertAdjacentHTML('beforeend', '<button id="fullscreen" class="button button--secondary" type="button">Vollbild</button>');
+    const fullscreen = $('#fullscreen');
+    fullscreen.onclick = async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch {
+        toast('Vollbild ist im Browser gerade nicht verfügbar.', true);
+      }
+    };
+    document.addEventListener('fullscreenchange', () => {
+      fullscreen.textContent = document.fullscreenElement ? 'Vollbild beenden' : 'Vollbild';
+    });
+  }
 }
 
 async function api(url, payload) {
@@ -82,6 +103,7 @@ async function api(url, payload) {
   }
   const response = await fetch(url, options);
   if (!response.ok) {
+    if (isAdmin && response.status === 401) location.replace('/admin');
     let message = `Anfrage fehlgeschlagen (${response.status}).`;
     try {
       const error = await response.json();
@@ -138,8 +160,10 @@ function toast(message, error = false) {
   notice(element, message, error);
   toastTimer = setTimeout(() => { element.hidden = true; }, 5000);
 }
-function showModal(title, content) {
-  if (!modal.open) returnFocus = document.activeElement;
+function showModal(title, content, opener = document.activeElement) {
+  if (!modal.open) returnFocus = opener;
+  scanner?.abort();
+  scanner = undefined;
   modalContent.innerHTML = `<h2 id="modal-title">${escape(title)}</h2>${content}`;
   modal.classList.remove('printing');
   if (!modal.open) modal.showModal();
@@ -224,6 +248,83 @@ function renderCatalogLots() {
       </div>
     </a>`).join('') || showEmpty('Noch keine Bäume eingestellt', 'Sobald Lose verfügbar sind, findest du sie hier.');
   if (focused) grid.querySelector(`[data-lot-link="${focused}"]`)?.focus({ preventScroll: true });
+}
+
+let presentationRoster;
+let displayedPrices = new Map();
+let highlightedLots = new Set();
+let highlightTimer;
+
+function updatePresentationClock() {
+  const clock = $('#presentation-time');
+  if (!clock || !data) return;
+  if (data.closed_at) {
+    clock.textContent = 'Auktion beendet';
+  } else if (data.closes_at) {
+    const remaining = Math.max(0, Math.ceil((Date.parse(data.closes_at) - Date.now()) / 1000));
+    const seconds = String(remaining % 60).padStart(2, '0');
+    const minutes = String(Math.floor(remaining / 60) % 60).padStart(2, '0');
+    const hours = Math.floor(remaining / 3600);
+    clock.textContent = remaining ? `Endet in ${hours ? hours + ':' : ''}${minutes}:${seconds}` : 'Auktion endet';
+  } else {
+    clock.textContent = data.paused ? 'Online-Gebote pausiert' : 'Auktion läuft';
+  }
+}
+
+function updatePresentationHighlights() {
+  for (const card of main.querySelectorAll('.presentation-lot')) {
+    const highlighted = highlightedLots.has(Number(card.dataset.lot));
+    card.classList.toggle('presentation-lot--highlighted', highlighted);
+    card.querySelector('.presentation-new').hidden = !highlighted;
+  }
+}
+
+function renderPresentation() {
+  setView('presentation', `
+    <section aria-labelledby="presentation-title">
+      <div class="presentation-heading">
+        <h1 id="presentation-title">Aktuelle Gebote</h1>
+        <p id="presentation-time"></p>
+      </div>
+      <div id="presentation-lots" class="presentation-grid"></div>
+    </section>`);
+  const grid = $('#presentation-lots');
+  const roster = JSON.stringify(data.trees.map(lot => [lot.id, lot.title, lot.photos]));
+  if (roster !== presentationRoster || (!grid.childElementCount && data.trees.length)) {
+    presentationRoster = roster;
+    grid.innerHTML = data.trees.map(lot => `
+      <article class="presentation-lot" data-lot="${lot.id}">
+        <div class="presentation-photo">${lotImage(lot, true)}</div>
+        <div class="presentation-lot-content">
+          <div class="presentation-lot-meta"><span>Los ${displayId(lot.id)}</span><span class="presentation-new" hidden>Neues Höchstgebot</span></div>
+          <h2>${escape(lot.title)}</h2>
+          <div class="presentation-price"><span></span><strong></strong></div>
+        </div>
+      </article>`).join('') || '<p class="presentation-empty">Noch keine Lose eingestellt.</p>';
+  }
+  const raised = data.trees.filter(lot => {
+    const previous = displayedPrices.get(lot.id);
+    return lot.status === 'open' && previous !== undefined && lot.highest !== null &&
+      (previous === null || lot.highest > previous);
+  });
+  if (data.closed_at || raised.length) {
+    highlightedLots = new Set(raised.map(lot => lot.id));
+    clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => {
+      highlightedLots.clear();
+      updatePresentationHighlights();
+    }, 10000);
+  }
+  displayedPrices = new Map(data.trees.map(lot => [lot.id, lot.highest]));
+  for (const lot of data.trees) {
+    const card = grid.querySelector(`[data-lot="${lot.id}"]`);
+    const label = lot.status === 'closed' && lot.highest === null ? 'Ohne Zuschlag' : priceLabel(lot);
+    card.querySelector('.presentation-price').classList.toggle('presentation-price--wide', (lot.highest ?? lot.start) >= 1_000_000);
+    card.querySelector('.presentation-price span').textContent = label;
+    card.querySelector('.presentation-price strong').textContent = lot.status === 'closed' && lot.highest === null ? '–' : price(lot);
+  }
+  updatePresentationHighlights();
+  updatePresentationClock();
 }
 
 function renderDetail() {
@@ -349,7 +450,10 @@ function renderAdmin() {
   setView('admin', `
     <section class="desk-heading" aria-labelledby="desk-title">
       <div><h1 id="desk-title">Auktionsleitung</h1><p class="muted" id="admin-summary"></p></div>
-      <button class="button button--primary" type="button" data-action="new" id="create-lot">${icon('plus')} Los anlegen</button>
+      <div class="desk-heading-actions">
+        <button class="button button--primary" type="button" data-action="scan" id="scan-tree">${icon('qr')} QR scannen</button>
+        <button class="button button--secondary" type="button" data-action="new" id="create-lot">${icon('plus')} Los anlegen</button>
+      </div>
     </section>
     <div class="desk-deadline">
       <div><strong>Gemeinsames Auktionsende</strong><p id="admin-deadline" class="muted" role="status"></p></div>
@@ -366,6 +470,8 @@ function renderAdmin() {
         <button class="button button--secondary" type="button" data-action="qr" data-id="0">${icon('qr')} Katalog-QR</button>
         <a class="button button--secondary" href="/api/admin/export" id="early-export">${icon('download')} Zuschläge CSV</a>
         <button class="button button--secondary" type="button" data-action="audit">Protokoll</button>
+        <a class="button button--secondary" href="/anzeige" target="_blank" rel="noopener">Live-Anzeige</a>
+        <button class="text-button underlined" type="button" data-action="logout">Abmelden</button>
       </div>
     </section>
     <section class="results" id="auction-results" aria-labelledby="results-title" hidden>
@@ -432,14 +538,22 @@ function renderAdminLots() {
   $('#desk').classList.toggle('desk--selected', mobileDetail);
   $('#admin-count').textContent = lots.length;
   const list = $('#admin-list');
-  const focusedLot = document.activeElement?.closest('[data-action="select"]')?.dataset.id;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset : {};
   list.innerHTML = lots.map(lot => `
-    <button class="desk-lot" type="button" aria-pressed="${lot.id === selectedId}" data-action="select" data-id="${lot.id}">
-      <span class="desk-thumb">${lotImage(lot)}</span>
-      <span class="desk-lot-name"><small>Los ${displayId(lot.id)} · ${state(lot)[1]}</small><strong>${escape(lot.title)}</strong></span>
-      <span class="desk-lot-price">${price(lot)}</span>
-    </button>`).join('') || `<p class="list-empty">${data.trees.length ? 'Keine passenden Lose.' : 'Noch keine Lose.'}</p>`;
-  if (focusedLot) list.querySelector(`[data-id="${focusedLot}"]`)?.focus({ preventScroll: true });
+    <div class="desk-lot-row">
+      <button class="desk-lot" type="button" aria-pressed="${lot.id === selectedId}" data-action="select" data-id="${lot.id}">
+        <span class="desk-thumb">${lotImage(lot)}</span>
+        <span class="desk-lot-name"><small>Los ${displayId(lot.id)} · ${state(lot)[1]}</small>
+          <strong>${escape(lot.title)}</strong><span class="desk-lot-price">${price(lot)}</span></span>
+      </button>
+      ${lot.status === 'open' ? `<button class="button button--secondary desk-lot-quick" type="button"
+        data-action="manual" data-id="${lot.id}" aria-label="Bieten · Vor-Ort-Gebot für Los ${displayId(lot.id)}">Bieten</button>` : ''}
+    </div>`).join('') || `<p class="list-empty">${data.trees.length ? 'Keine passenden Lose.' : 'Noch keine Lose.'}</p>`;
+  if (focused.id) {
+    const replacement = list.querySelector(`[data-action="${focused.action}"][data-id="${focused.id}"]`)
+      ?? list.querySelector(`[data-action="select"][data-id="${focused.id}"]`);
+    (replacement ?? $('#lot-search')).focus({ preventScroll: true });
+  }
   renderAdminLot(lots.find(lot => lot.id === selectedId));
 }
 function renderAdminLot(lot) {
@@ -494,8 +608,62 @@ function lotActions(lot) {
     return data.closes_at ? '' : `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`;
   }
   const close = data.closes_at ? '' : `<button class="button button--secondary" type="button" data-action="close" data-id="${lot.id}">${lot.winner ? 'Zuschlag erteilen' : 'Los beenden'}</button>`;
-  return `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>${close}`;
+  return `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>
+    <button class="button button--secondary" type="button" data-action="scan">${icon('qr')} QR scannen</button>${close}`;
 }
+
+function scanTree(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'Das ist kein Baum-QR-Code dieser Auktion.';
+  }
+  const match = url.pathname.match(/^\/baum\/([1-9]\d*)\/?$/);
+  if (url.username || url.password || !match ||
+      (url.origin !== location.origin && !data.public_origins.includes(url.origin))) {
+    return 'Das ist kein Baum-QR-Code dieser Auktion.';
+  }
+  const id = Number(match[1]);
+  const lot = Number.isSafeInteger(id) && data.trees.find(item => item.id === id);
+  if (!lot) return 'Dieses Los gibt es in der Auktion nicht.';
+  if (lot.status !== 'open') return lot.status === 'demo'
+    ? 'Dieses Demo-Los ist noch nicht zum Bieten freigegeben.'
+    : 'Dieses Los ist beendet. Dafür werden keine Gebote angenommen.';
+  search = '';
+  $('#lot-search').value = '';
+  selectedId = lot.id;
+  mobileDetail = true;
+  renderAdminLots();
+  showBid(lot, true);
+  return '';
+}
+
+async function showQrScanner(opener) {
+  showModal('Baum-QR scannen', `
+    <div id="qr-reader">
+      <div class="qr-preview" hidden><video muted playsinline aria-label="Kameravorschau"></video></div>
+      <p class="modal-description" role="status">Kamera wird geöffnet …</p>
+      <div class="qr-controls">
+        <button type="button" class="button button--primary" id="qr-camera" hidden>Kamera öffnen</button>
+        <button type="button" class="button button--secondary" id="qr-choose-photo" disabled>Foto auswählen</button>
+        <input type="file" id="qr-photo" accept="image/*" hidden>
+      </div>
+    </div>`, opener);
+  const controller = new AbortController();
+  scanner = controller;
+  try {
+    const { startQrScanner } = await import('/assets/admin-qr.js');
+    if (controller.signal.aborted || !modal.open) return;
+    $('#qr-choose-photo').disabled = false;
+    startQrScanner($('#qr-reader'), controller.signal, scanTree);
+  } catch {
+    if (!controller.signal.aborted && modal.open) {
+      $('#qr-reader [role="status"]').textContent = 'Der QR-Scanner ist gerade nicht verfügbar. Öffne das Los über die Losliste.';
+    }
+  }
+}
+
 function bidRow(bid, lot) {
   const leading = lot.winner?.id === bid.id;
   return `<li class="bid-row">
@@ -521,16 +689,19 @@ function bindForm(form, submit) {
     const button = form.querySelector('[type=submit]');
     if (saving || button.disabled) return;
     const message = form.querySelector('[data-message]');
+    const fields = new FormData(form);
     button.disabled = true;
     message.hidden = true;
     setSaving(true);
+    updateBidDialog();
     try {
-      await submit(new FormData(form));
+      await submit(fields);
     } catch (error) {
       notice(message, error.message, true);
     } finally {
       button.disabled = false;
       setSaving(false);
+      updateBidDialog();
       if (reading) await reading;
       refresh();
     }
@@ -586,32 +757,70 @@ function consentLabel(text, required = true) {
   return `<label class="consent"><input type="checkbox" name="consent" ${required ? 'required' : ''}>
     <span>${escape(text)}</span></label>`;
 }
-function showBid(lot, analog = false) {
+function listRecentBidders(form, savedBid) {
+  const picker = $('#recent-bidder');
+  const bids = data.trees.flatMap(lot => lot.bids).filter(bid => bid.source === 'analog' && !bid.void);
+  if (savedBid) bids.push(savedBid);
+  bids.sort((a, b) => b.id - a.id);
+  const contacts = new Map();
+  for (const bid of bids) {
+    const digits = bid.phone.replace(/\D/g, '');
+    const key = JSON.stringify([bid.name.toLocaleLowerCase('de'), digits]);
+    if (!contacts.has(key)) contacts.set(key, bid);
+  }
+  const choices = Array.from(contacts.values());
+  picker.closest('.field').hidden = choices.length === 0;
+  picker.replaceChildren(new Option('Bietende Person auswählen', ''),
+    ...choices.map((bid, index) => new Option(`${bid.name} · …${bid.phone.replace(/\D/g, '').slice(-4)}`, index)));
+  picker.onchange = () => {
+    if (picker.value === '' || saving) return;
+    const bid = choices[Number(picker.value)];
+    form.elements.name.value = bid.name;
+    form.elements.phone.value = bid.phone;
+    form.elements.consent.checked = false;
+  };
+}
+function showBid(lot, analog = false, opener) {
   showModal(analog ? 'Gebot vor Ort erfassen' : 'Gebot abgeben',
     `<p class="modal-description">Los ${displayId(lot.id)} · ${escape(lot.title)}</p>
-      <form class="stack-form" id="bid-form">
+      <form class="stack-form bid-form" id="bid-form">
+        ${analog ? '<p id="manual-saved" role="status" tabindex="-1" hidden></p>' : ''}
         <p id="bid-availability" class="notice notice--warning" hidden></p>
-        ${inputLabel('Gebot in Euro', `<input name="amount" inputmode="decimal" value="${inputEuro(lot.minimum)}" aria-describedby="bid-minimum" required>`)}
-        <p id="bid-minimum" class="field-help" role="status"></p>
-        <div class="bid-quick" role="group" aria-label="Gebot anpassen">
-          <button type="button" class="button button--secondary" data-bid-add="0" aria-label="Mindestgebot übernehmen">Mindestgebot</button>
-          <button type="button" class="button button--secondary" data-bid-add="500">+5 €</button>
-          <button type="button" class="button button--secondary" data-bid-add="1000">+10 €</button>
-          <button type="button" class="button button--secondary" data-bid-add="2000">+20 €</button>
+        <div class="bid-amount-box">
+          ${inputLabel('Gebot in Euro', `<input name="amount" inputmode="decimal" value="${inputEuro(lot.minimum)}" aria-describedby="bid-minimum" required>`)}
+          <p id="bid-minimum" role="status"></p>
+          <div class="bid-quick" role="group" aria-label="Gebot anpassen">
+            <button type="button" class="button button--secondary" data-bid-add="0" aria-label="Mindestgebot übernehmen">Mindestgebot</button>
+            <button type="button" class="button button--secondary" data-bid-add="500">+5 €</button>
+            <button type="button" class="button button--secondary" data-bid-add="1000">+10 €</button>
+            <button type="button" class="button button--secondary" data-bid-add="2000">+20 €</button>
+          </div>
         </div>
-        ${inputLabel('Vor- und Nachname', '<input name="name" autocomplete="name" maxlength="100" required>')}
-        ${inputLabel('Telefonnummer', '<input type="tel" name="phone" autocomplete="tel" maxlength="40" required>')}
+        ${analog ? inputLabel('Bereits vor Ort geboten', '<select id="recent-bidder" autocomplete="off"></select>') : ''}
+        <div class="bid-contact">
+          ${inputLabel('Vor- und Nachname', `<input name="name" autocomplete="${analog ? 'off' : 'name'}" maxlength="100" required>`)}
+          ${inputLabel('Telefonnummer', `<input type="tel" name="phone" autocomplete="${analog ? 'off' : 'tel'}" maxlength="40" required>`)}
+        </div>
         ${consentLabel(analog
-          ? 'Ich bestätige, dass die bietende Person dieses Gebot verbindlich abgegeben hat und bei Zuschlag bezahlen muss.'
+          ? 'Die bietende Person hat das Gebot verbindlich abgegeben und zahlt bei Zuschlag.'
           : publicData.terms)}
         ${formMessage()}
         <button class="button button--primary form-submit" type="submit">${analog ? 'Gebot speichern' : 'Verbindlich bieten'}</button>
-      </form>`);
+      </form>`, opener);
   bidLot = lot.id;
   bidIsAnalog = analog;
   const form = $('#bid-form');
   let idempotencyKey = requestId();
   let previous;
+  if (analog) {
+    listRecentBidders(form);
+    form.addEventListener('input', event => {
+      if (event.target === form.elements.name || event.target === form.elements.phone) {
+        $('#recent-bidder').value = '';
+        form.elements.consent.checked = false;
+      }
+    });
+  }
   form.querySelector('.bid-quick').onclick = event => {
     const button = event.target.closest('[data-bid-add]');
     if (!button || saving) return;
@@ -625,20 +834,34 @@ function showBid(lot, analog = false) {
   };
   updateBidDialog();
   bindForm(form, async fields => {
+    if (analog) $('#manual-saved').hidden = true;
     const payload = Object.fromEntries(fields);
-    payload.consent = form.elements.consent.checked;
+    payload.consent = fields.has('consent');
     const current = JSON.stringify(payload);
     if (previous && previous !== current) idempotencyKey = requestId();
     previous = current;
     payload.request_id = idempotencyKey;
     const path = analog ? '/api/admin/bid/' : '/api/bid/';
     const result = await api(path + lot.id, payload);
-    bidLot = undefined;
     if (analog) {
-      modal.close();
-      toast(result.void ? 'Dieses Gebot wurde inzwischen storniert.' : `Gebot #${result.id} über ${euro(result.amount)} gespeichert.`);
+      await reading;
+      await refresh();
+      const current = data.trees.find(item => item.id === lot.id);
+      const minimum = online || result.void ? current.minimum : Math.max(current.minimum, result.amount + 100);
+      const name = payload.name.trim();
+      form.reset();
+      form.elements.amount.value = inputEuro(minimum);
+      idempotencyKey = requestId();
+      previous = undefined;
+      listRecentBidders(form, !online && !result.void ? { id: result.id, name, phone: payload.phone.trim() } : undefined);
+      const message = $('#manual-saved');
+      notice(message, result.void ? 'Dieses Gebot wurde inzwischen storniert.'
+        : `Gebot #${result.id} gespeichert · ${euro(result.amount)} · ${name}`, result.void);
+      modal.scrollTop = 0;
+      message.focus({ preventScroll: true });
       return;
     }
+    bidLot = undefined;
     const message = result.void ? 'Dieses Gebot wurde inzwischen storniert.'
       : 'Andere können dich bis zum Zuschlag noch überbieten.';
     showModal(result.void ? 'Gebot storniert' : 'Gebot angenommen',
@@ -654,15 +877,16 @@ function updateBidDialog() {
   const lot = data.trees.find(item => item.id === bidLot);
   const form = $('#bid-form');
   if (!lot || !form) return;
-  const blocked = lot.status === 'closed' || (lot.paused && !bidIsAnalog);
+  const closed = lot.status !== 'open';
+  const blocked = closed || (lot.paused && !bidIsAnalog);
   const minimum = $('#bid-minimum');
   const minimumText = `Mindestens ${euro(lot.minimum)}`;
   if (minimum.textContent !== minimumText) minimum.textContent = minimumText;
   form.elements.amount.placeholder = inputEuro(lot.minimum);
   $('#bid-availability').hidden = !blocked;
-  $('#bid-availability').textContent = lot.status === 'closed' ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
+  $('#bid-availability').textContent = closed ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
   form.querySelector('[type=submit]').disabled = saving || blocked;
-  form.querySelectorAll('[data-bid-add]').forEach(button => { button.disabled = blocked; });
+  form.querySelectorAll('input, select, [data-bid-add]').forEach(control => { control.disabled = saving || blocked; });
 }
 
 function readPhoto(file) {
@@ -861,7 +1085,7 @@ async function addDemo(button) {
   }
 }
 
-function adminAction(button) {
+async function adminAction(button) {
   const id = Number(button.dataset.id);
   const lot = data.trees.find(item => item.id === id);
   switch (button.dataset.action) {
@@ -899,11 +1123,24 @@ function adminAction(button) {
     case 'qr':
       showQr(lot);
       break;
+    case 'scan':
+      showQrScanner(button);
+      break;
+    case 'logout':
+      button.disabled = true;
+      try {
+        await api('/api/admin/logout', {});
+        location.replace('/admin');
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message, true);
+      }
+      break;
     case 'audit':
       showAudit();
       break;
     case 'manual':
-      showBid(lot, true);
+      if (lot?.status === 'open') showBid(lot, true, button);
       break;
     case 'void': {
       const current = data.trees.find(item => item.id === Number(button.dataset.lot));
@@ -941,7 +1178,7 @@ main.addEventListener('click', event => {
   if (isAdmin) adminAction(button);
   else if (button.dataset.action === 'bid') {
     const lot = data.trees.find(item => item.id === lotId);
-    if (lot?.status === 'open' && !lot.paused) showBid(lot);
+    if (lot?.status === 'open' && !lot.paused) showBid(lot, false, button);
   }
 });
 main.addEventListener('input', event => {
@@ -963,9 +1200,22 @@ $('#privacy').onclick = () => {
 dismiss.onclick = () => { if (!saving) modal.close(); };
 modal.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
 modal.addEventListener('close', () => {
+  scanner?.abort();
+  scanner = undefined;
   bidLot = undefined;
   modal.classList.remove('printing');
-  if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  if (returnFocus?.isConnected) {
+    returnFocus.focus({ preventScroll: true });
+  } else if (returnFocus?.dataset.action === 'manual') {
+    const fromList = returnFocus.classList.contains('desk-lot-quick');
+    const wrapper = fromList ? $('#admin-list') : $('#desk-detail');
+    const id = returnFocus.dataset.id;
+    const replacement = wrapper?.querySelector(`[data-action="manual"][data-id="${id}"]`)
+      ?? wrapper?.querySelector(`[data-action="${fromList ? 'select' : 'edit'}"][data-id="${id}"]`);
+    (replacement ?? $('#lot-search'))?.focus({ preventScroll: true });
+  } else if (returnFocus?.dataset.action === 'scan') {
+    ($('#desk-detail [data-action="scan"]') ?? $('#scan-tree'))?.focus({ preventScroll: true });
+  }
   refresh();
 });
 
@@ -991,6 +1241,7 @@ async function loadView() {
       data = next;
       signature = nextSignature;
       if (isAdmin) renderAdmin();
+      else if (isPresentation) renderPresentation();
       else if (lotId) renderDetail();
       else renderCatalog();
     }
@@ -1046,4 +1297,9 @@ if ('EventSource' in window) {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh();
 });
+window.addEventListener('pagehide', () => scanner?.abort());
+window.addEventListener('pageshow', event => {
+  if (event.persisted && scanner?.signal.aborted) modal.close();
+});
+if (isPresentation) setInterval(updatePresentationClock, 1000);
 refresh();

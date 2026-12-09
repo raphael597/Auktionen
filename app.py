@@ -17,6 +17,8 @@ ROOT=Path(__file__).parent
 DATA=Path(os.environ.get('DATA_DIR', ROOT/'data')).resolve()
 DB=DATA/'auction.sqlite3'
 PASSWORD=os.environ.get('ADMIN_PASSWORD','')
+STAFF_COOKIE = 'auction_staff'
+STAFF_SESSION_SECONDS = 12 * 60 * 60
 ORGANIZER=os.environ.get('ORGANIZER','Veranstalter noch einzutragen')
 CONTACT=os.environ.get('PRIVACY_CONTACT','Kontakt noch einzutragen')
 if len(PASSWORD)<16 or PASSWORD.startswith('CHANGE-ME'): raise RuntimeError('ADMIN_PASSWORD mit mindestens 16 Zeichen setzen')
@@ -114,7 +116,8 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,created TEXT NOT NULL,action TEXT NOT NULL,tree INTEGER,detail TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     INSERT OR IGNORE INTO settings VALUES('paused','0');
-    CREATE TABLE IF NOT EXISTS limits(client TEXT PRIMARY KEY,minute INTEGER NOT NULL,count INTEGER NOT NULL);''')
+    CREATE TABLE IF NOT EXISTS limits(client TEXT PRIMARY KEY,minute INTEGER NOT NULL,count INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS staff_sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);''')
 def utc_now(): return datetime.now(timezone.utc)
 def now(): return utc_now().isoformat(timespec='seconds')
 def audit(c,action,tree=None,detail=''): c.execute('INSERT INTO audit(created,action,tree,detail) VALUES(?,?,?,?)',(now(),action,tree,detail))
@@ -180,13 +183,28 @@ async def lifespan(_app):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
-def auth(r:Request):
-    try:
-        a=r.headers.get('authorization',''); kind,encoded=a.split(' ',1)
-        user,pw=base64.b64decode(encoded,validate=True).decode().split(':',1)
-        if kind.lower()=='basic' and user=='admin' and hmac.compare_digest(pw.encode(),PASSWORD.encode()): return
-    except (ValueError,UnicodeError): pass
-    raise HTTPException(401,'Anmeldung erforderlich',headers={'WWW-Authenticate':'Basic realm="Auktionsleitung", charset="UTF-8"'})
+def session_digest(token):
+    return hmac.digest(PASSWORD.encode(), token.encode(), 'sha256').hex()
+
+def request_session(r):
+    token = r.cookies.get(STAFF_COOKIE, '')
+    if re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        return session_digest(token)
+    return None
+
+def signed_in(r):
+    session = request_session(r)
+    if not session:
+        return False
+    with db() as c:
+        return c.execute('SELECT 1 FROM staff_sessions WHERE id=? AND expires>?', (session, int(time.time()))).fetchone() is not None
+
+def auth(r: Request):
+    if not signed_in(r):
+        fail(401, 'Bitte melde dich bei der Auktionsleitung an.')
+
+def secure_staff_cookie(r):
+    return r.url.scheme == 'https' or r.url.hostname not in ('localhost', '127.0.0.1', '::1')
 @app.middleware('http')
 async def protection(r:Request,call_next):
     if r.method=='POST':
@@ -202,7 +220,7 @@ async def protection(r:Request,call_next):
         except ValueError: return JSONResponse({'detail':'Datei zu groß.'},413)
         if not r.headers.get('content-length'): return JSONResponse({'detail':'Content-Length erforderlich.'},411)
     res=await call_next(r)
-    res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+    res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow','Permissions-Policy':'camera=(self), microphone=()', 'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
     return res
 @app.exception_handler(HTTPException)
 async def errors(r,exc): return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
@@ -224,13 +242,50 @@ def rows(c, private=False, include_demo=False):
 @app.get('/')
 @app.get('/baum/{id}')
 def public_page(id:int=0): return HTMLResponse((ROOT/'index.html').read_text())
+
+@app.get('/anzeige')
+def presentation_page():
+    return public_page()
+
 @app.get('/admin')
-def admin_page(_=Depends(auth)): return HTMLResponse((ROOT/'index.html').read_text())
+def admin_page(r: Request):
+    page = 'index.html' if signed_in(r) else 'admin-login.html'
+    return HTMLResponse((ROOT / page).read_text())
+
+@app.post('/api/admin/login')
+def login(p: dict, r: Request):
+    password = p.get('password')
+    if not isinstance(password, str) or not hmac.compare_digest(password.encode('utf-8', 'surrogatepass'), PASSWORD.encode()):
+        client = r.client.host if r.client else 'unknown'
+        with db(True, notify=False) as c:
+            count_attempt(c, f'admin-login:{client}', 10, 'Zu viele Anmeldeversuche. Bitte warte kurz.')
+        fail(401, 'Das Passwort stimmt nicht.')
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with db(True, notify=False) as c:
+        c.execute('DELETE FROM staff_sessions WHERE expires<=? OR id=?', (now, request_session(r)))
+        c.execute('INSERT INTO staff_sessions VALUES(?,?)', (session_digest(token), now + STAFF_SESSION_SECONDS))
+    result = JSONResponse({'ok': True})
+    result.set_cookie(STAFF_COOKIE, token, max_age=STAFF_SESSION_SECONDS, httponly=True,
+                      secure=secure_staff_cookie(r), samesite='lax')
+    return result
+
+@app.post('/api/admin/logout')
+def logout(r: Request):
+    session = request_session(r)
+    if session:
+        with db(True, notify=False) as c:
+            c.execute('DELETE FROM staff_sessions WHERE id=?', (session,))
+    result = JSONResponse({'ok': True})
+    result.delete_cookie(STAFF_COOKIE, httponly=True, secure=secure_staff_cookie(r), samesite='lax')
+    return result
+
 @app.get('/assets/{name}')
 def assets(name:str):
-    if name in ('app.js', 'style.css'):
+    if name in ('app.js', 'admin-login.js', 'admin-qr.js', 'style.css'):
         return FileResponse(ROOT / name, media_type='application/javascript' if name.endswith('.js') else 'text/css')
-    media_type = {'schibsted-grotesk.woff2': 'font/woff2', 'auction-hero.webp': 'image/webp'}.get(name)
+    media_type = {'schibsted-grotesk.woff2': 'font/woff2', 'auction-hero.webp': 'image/webp',
+                  'jsqr.js': 'application/javascript', 'jsqr-LICENSE.txt': 'text/plain'}.get(name)
     if media_type:
         return FileResponse(ROOT / 'assets' / name, media_type=media_type)
     fail(404, 'Nicht gefunden')
@@ -250,7 +305,9 @@ def admin_data(_=Depends(auth)):
     close_due_auction()
     with db() as c:
         c.execute('BEGIN')
-        return {'trees':rows(c,True),'paused':paused(c),'public_url':PUBLIC,'audit':[dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')], **auction_timing(c)}
+        return {'trees':rows(c,True),'paused':paused(c),'public_url':PUBLIC,
+                'public_origins':sorted(filter(None, PUBLIC_ORIGINS)),
+                'audit':[dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')], **auction_timing(c)}
 
 @app.post('/api/admin/deadline')
 def save_deadline(p: dict, _=Depends(auth)):
@@ -427,14 +484,13 @@ def add_bid(c,id,p,source):
     bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,received_at.isoformat(),TERMS,rid)).lastrowid
     audit(c,'Gebot '+source,id,str(bid)); return {'id':bid,'amount':a,'void':False}
 
-def count_online_attempt(c, client):
+def count_attempt(c, client, cap, message):
     minute = int(time.time() // 60)
-    cap = int(os.environ.get('BIDS_PER_IP_MINUTE', '60'))
     c.execute('DELETE FROM limits WHERE minute<?', (minute - 2,))
     old = c.execute('SELECT count,minute FROM limits WHERE client=?', (client,)).fetchone()
     count = old['count'] + 1 if old and old['minute'] == minute else 1
     if count > cap:
-        fail(429, 'Zu viele Gebote. Bitte kurz warten.')
+        fail(429, message)
     c.execute('INSERT OR REPLACE INTO limits VALUES(?,?,?)', (client, minute, count))
 
 def accept_bid(id, payload, source, client=None):
@@ -442,7 +498,8 @@ def accept_bid(id, payload, source, client=None):
     changed = False
     with db(True, notify=False) as c:
         if client is not None:
-            count_online_attempt(c, client)
+            cap = int(os.environ.get('BIDS_PER_IP_MINUTE', '60'))
+            count_attempt(c, client, cap, 'Zu viele Gebote. Bitte kurz warten.')
         before_bid = c.total_changes
         # A refused bid still counts towards the rate limit.
         c.execute('SAVEPOINT bid_attempt')

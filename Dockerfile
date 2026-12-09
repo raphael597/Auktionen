@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 auction && mkdir /data && chown auction /data
-COPY --chmod=0644 app.py index.html app.js style.css ./
+COPY --chmod=0644 app.py index.html app.js style.css admin-login.html admin-login.js admin-qr.js ./
 COPY --chmod=0644 assets/* ./assets/
 RUN chmod 0755 /app/assets
 USER auction

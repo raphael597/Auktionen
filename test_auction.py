@@ -7,22 +7,60 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
 os.environ.update(DATA_DIR=TMP.name,ADMIN_PASSWORD='test-only-password-1234567',PUBLIC_URL='https://auction.example.org')
-from app import accept_bid, app, db, public_location
+from app import STAFF_COOKIE, STAFF_SESSION_SECONDS, accept_bid, app, db, public_location
 class AuctionTests(unittest.TestCase):
     def setUp(self):
-        self.client=TestClient(app); self.auth=('admin',os.environ['ADMIN_PASSWORD']); self.headers={'X-Auction-Request':'1'}
+        self.client = TestClient(app, base_url='https://auction.example.org')
+        self.admin = TestClient(app, base_url='https://auction.example.org')
+        self.headers = {'X-Auction-Request': '1'}
+        login = self.admin.post('/api/admin/login', headers=self.headers, json={'password': os.environ['ADMIN_PASSWORD']})
+        self.assertEqual(login.status_code, 200, login.text)
         b=io.BytesIO(); Image.new('RGB',(16,16),'green').save(b,'PNG')
         response=self.post('/api/admin/tree',{'title':'Testbaum','description':'Test','start':'10,00','photo':'data:image/png;base64,'+base64.b64encode(b.getvalue()).decode()},True)
         self.assertEqual(response.status_code,200,response.text); self.id=response.json()['id']
-    def post(self,path,p,admin=False): return self.client.post(path,json=p,headers=self.headers,auth=self.auth if admin else None)
+    def post(self, path, p, admin=False):
+        client = self.admin if admin else self.client
+        return client.post(path, json=p, headers=self.headers)
     def payload(self,v='10',consent=True): return {'name':'Test Bieter','phone':'+4912345678','amount':v,'consent':consent,'request_id':str(uuid.uuid4())}
     def test_auth_and_photo(self):
-        self.assertEqual(self.client.get('/admin').status_code,401)
+        sign_in = self.client.get('/admin')
+        self.assertEqual(sign_in.status_code, 200)
+        self.assertIn('staff-signin', sign_in.text)
+        self.assertNotIn('WWW-Authenticate', sign_in.headers)
+        self.assertNotIn('staff-signin', self.admin.get('/admin').text)
+        self.assertEqual(self.client.get('/anzeige').status_code, 200)
         self.assertEqual(self.client.get('/api/admin').status_code,401)
         self.assertEqual(self.client.get('/api/admin/export').status_code,401)
         self.assertEqual(self.post('/api/admin/pause',{'paused':True}).status_code,401)
         self.assertEqual(self.client.get('/photo/'+str(self.id)).headers['content-type'],'image/jpeg')
-        self.assertEqual(self.client.get('/qr/'+str(self.id),auth=self.auth).headers['content-type'],'image/png')
+        self.assertEqual(self.admin.get('/qr/'+str(self.id)).headers['content-type'],'image/png')
+
+    def test_staff_session_expires_and_logout_revokes_it(self):
+        instant = 1_900_000_000
+        with patch('app.time.time', return_value=instant):
+            login = self.post('/api/admin/login', {'password': os.environ['ADMIN_PASSWORD']})
+            self.assertEqual(login.status_code, 200)
+            cookie = login.headers['set-cookie']
+            for flag in ('HttpOnly', 'Secure', 'SameSite=lax', f'Max-Age={STAFF_SESSION_SECONDS}'):
+                self.assertIn(flag, cookie)
+            session = { 'Cookie': f'{STAFF_COOKIE}={self.client.cookies[STAFF_COOKIE]}' }
+            self.assertEqual(self.client.get('/api/admin', headers=session).status_code, 200)
+            self.assertEqual(self.post('/api/admin/logout', {}).status_code, 200)
+            self.assertEqual(self.client.get('/api/admin', headers=session).status_code, 401)
+            self.assertEqual(self.post('/api/admin/login', {'password': os.environ['ADMIN_PASSWORD']}).status_code, 200)
+            self.assertEqual(self.client.get('/api/admin').status_code, 200)
+        with patch('app.time.time', return_value=instant + STAFF_SESSION_SECONDS):
+            self.assertEqual(self.client.get('/api/admin').status_code, 401)
+
+    def test_failed_staff_logins_are_limited_without_granting_admin_access(self):
+        with patch('app.time.time', return_value=1_900_000_120):
+            for _ in range(10):
+                rejected = self.post('/api/admin/login', {'password': 'falsches-passwort'})
+                self.assertEqual(rejected.status_code, 401)
+                self.assertNotIn('set-cookie', rejected.headers)
+            self.assertEqual(self.post('/api/admin/login', {'password': 'falsches-passwort'}).status_code, 429)
+            self.assertEqual(self.client.get('/api/admin').status_code, 401)
+            self.assertEqual(self.post('/api/admin/login', {'password': os.environ['ADMIN_PASSWORD']}).status_code, 200)
 
     def test_refused_bid_still_counts_towards_the_online_rate_limit(self):
         client = str(uuid.uuid4())
@@ -50,11 +88,11 @@ class AuctionTests(unittest.TestCase):
         self.assertEqual(self.post(close,{'action':'closed','expected_winner':first['id']},True).status_code,409)
         void=f"/api/admin/void/{second['id']}"
         self.assertEqual(self.post(void,{'reason':'Tippfehler','replacement':self.payload('13')},True).status_code,200)
-        t=next(t for t in self.client.get('/api/admin',auth=self.auth).json()['trees'] if t['id']==self.id)
+        t=next(t for t in self.admin.get('/api/admin').json()['trees'] if t['id']==self.id)
         self.assertEqual(t['highest'],1300); self.assertEqual(len(t['bids']),3)
         self.assertEqual(self.post(close,{'action':'closed','expected_winner':t['winner']['id']},True).status_code,200)
         self.assertEqual(self.post(f'/api/bid/{self.id}',self.payload('20')).status_code,409)
-        self.assertIn('13,00',self.client.get('/api/admin/export',auth=self.auth).text)
+        self.assertIn('13,00',self.admin.get('/api/admin/export').text)
     def test_pause_and_csrf(self):
         self.assertEqual(self.client.post(f'/api/bid/{self.id}',json=self.payload()).status_code,403)
         self.assertEqual(self.client.post(f'/api/bid/{self.id}',json=self.payload(),headers={**self.headers,'Origin':'https://evil.example'}).status_code,403)
@@ -133,7 +171,7 @@ class AuctionTests(unittest.TestCase):
             self.post('/api/admin/pause', {'paused': False}, True)
         self.assertEqual(self.post(f'/api/bid/{demo_id}', self.payload('30')).status_code, 200)
         self.assertEqual(self.post(status_path, {'action': 'publish'}, True).status_code, 409)
-        admin = self.client.get('/api/admin', auth=self.auth).json()
+        admin = self.admin.get('/api/admin').json()
         self.assertEqual(len([event for event in admin['audit'] if event['action'] == 'Demo-Los veröffentlicht']), 1)
 
     def test_coolify_domain_changes_replace_stale_public_url(self):
@@ -181,7 +219,7 @@ class AuctionTests(unittest.TestCase):
                 self.assertEqual(self.post(deadline_path, {**schedule, 'time': '18:50'}, True).status_code, 409)
                 self.assertEqual(self.post(f'/api/admin/void/{accepted.json()["id"]}', {'reason': 'Test'}, True).status_code, 409)
 
-                view = self.client.get('/api/admin', auth=self.auth).json()
+                view = self.admin.get('/api/admin').json()
                 self.assertEqual(view['closed_at'], view['closes_at'])
                 lots = {lot['id']: lot for lot in view['trees']}
                 self.assertEqual([lots[item]['status'] for item in (self.id, second, empty)], ['closed'] * 3)
@@ -191,13 +229,13 @@ class AuctionTests(unittest.TestCase):
                 self.assertEqual(lots[second]['winner']['name'], 'Gewinner Zwei')
                 self.assertEqual(self.post(f'/api/admin/status/{self.id}', {'action': 'open'}, True).status_code, 409)
 
-                csv = self.client.get('/api/admin/export', auth=self.auth).text
+                csv = self.admin.get('/api/admin/export').text
                 self.assertIn("Gewinner Eins;'+4912345678;21,00", csv)
                 self.assertIn('Gewinner Zwei', csv)
                 self.assertNotIn('Unterlegen', csv)
                 public = self.client.get('/api/trees').text
                 self.assertNotIn('Gewinner Eins', public)
-                log = self.client.get('/api/admin', auth=self.auth).json()['audit']
+                log = self.admin.get('/api/admin').json()['audit']
                 self.assertEqual(sum(event['action'] == 'Auktion beendet' for event in log), 1)
             finally:
                 with db(True) as c:
@@ -219,12 +257,12 @@ class AuctionTests(unittest.TestCase):
                 self.assertEqual(self.post('/api/admin/pause', {'paused': True}, True).status_code, 200)
                 self.assertEqual(self.post(deadline_path, schedule, True).status_code, 200)
                 clock.return_value = datetime(2026, 12, 9, 17, 10, tzinfo=timezone.utc)
-                ended = self.client.get('/api/admin', auth=self.auth).json()
+                ended = self.admin.get('/api/admin').json()
                 self.assertEqual(ended['closed_at'], '2026-12-09T17:10:00+00:00')
                 self.assertEqual(self.post(deadline_path, restart).status_code, 401)
                 self.assertEqual(self.post(deadline_path, {**restart, 'time': '18:10'}, True).status_code, 400)
                 self.assertEqual(self.post(deadline_path, restart, True).json(), {'closes_at': '2026-12-09T17:30:00+00:00'})
-                view = self.client.get('/api/admin', auth=self.auth).json()
+                view = self.admin.get('/api/admin').json()
                 lots = {lot['id']: lot for lot in view['trees']}
                 self.assertEqual(lots[self.id]['status'], 'open')
                 self.assertEqual(lots[self.id]['winner']['amount'], 2000)
@@ -235,7 +273,7 @@ class AuctionTests(unittest.TestCase):
                 self.assertEqual(self.post(deadline_path, restart, True).status_code, 409)
 
                 clock.return_value = datetime(2026, 12, 9, 17, 30, tzinfo=timezone.utc)
-                again = self.client.get('/api/admin', auth=self.auth).json()
+                again = self.admin.get('/api/admin').json()
                 self.assertEqual(again['closed_at'], '2026-12-09T17:30:00+00:00')
                 lots = {lot['id']: lot for lot in again['trees']}
                 self.assertEqual(lots[self.id]['status'], 'closed')
