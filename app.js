@@ -62,6 +62,9 @@ let returnFocus;
 let toastTimer;
 let online;
 let retryTimer;
+let refreshRequested = false;
+let streamReady = false;
+let streamWatchdog;
 
 if (isAdmin) {
   document.title = 'Auktionsleitung · Baumauktion';
@@ -588,9 +591,14 @@ function showBid(lot, analog = false) {
     `<p class="modal-description">Los ${displayId(lot.id)} · ${escape(lot.title)}</p>
       <form class="stack-form" id="bid-form">
         <p id="bid-availability" class="notice notice--warning" hidden></p>
-        ${inputLabel('Gebot in Euro', '<input name="amount" inputmode="decimal" required>')}
-        <div class="minimum-choice"><span id="bid-minimum"></span>
-          <button type="button" class="text-button underlined" id="fill-minimum">Übernehmen</button></div>
+        ${inputLabel('Gebot in Euro', `<input name="amount" inputmode="decimal" value="${inputEuro(lot.minimum)}" aria-describedby="bid-minimum" required>`)}
+        <p id="bid-minimum" class="field-help" role="status"></p>
+        <div class="bid-quick" role="group" aria-label="Gebot anpassen">
+          <button type="button" class="button button--secondary" data-bid-add="0" aria-label="Mindestgebot übernehmen">Mindestgebot</button>
+          <button type="button" class="button button--secondary" data-bid-add="500">+5 €</button>
+          <button type="button" class="button button--secondary" data-bid-add="1000">+10 €</button>
+          <button type="button" class="button button--secondary" data-bid-add="2000">+20 €</button>
+        </div>
         ${inputLabel('Vor- und Nachname', '<input name="name" autocomplete="name" maxlength="100" required>')}
         ${inputLabel('Telefonnummer', '<input type="tel" name="phone" autocomplete="tel" maxlength="40" required>')}
         ${consentLabel(analog
@@ -604,10 +612,16 @@ function showBid(lot, analog = false) {
   const form = $('#bid-form');
   let idempotencyKey = requestId();
   let previous;
-  $('#fill-minimum').onclick = () => {
+  form.querySelector('.bid-quick').onclick = event => {
+    const button = event.target.closest('[data-bid-add]');
+    if (!button || saving) return;
     const current = data.trees.find(item => item.id === lot.id);
-    form.elements.amount.value = inputEuro(current.minimum);
-    form.elements.amount.focus();
+    const field = form.elements.amount;
+    const increment = Number(button.dataset.bidAdd);
+    const entered = Math.round(Number(field.value.trim().replace(',', '.')) * 100);
+    const base = increment && Number.isSafeInteger(entered) ? Math.max(entered, current.minimum) : current.minimum;
+    field.value = inputEuro(base + increment);
+    if (document.activeElement === field) field.blur();
   };
   updateBidDialog();
   bindForm(form, async fields => {
@@ -641,11 +655,14 @@ function updateBidDialog() {
   const form = $('#bid-form');
   if (!lot || !form) return;
   const blocked = lot.status === 'closed' || (lot.paused && !bidIsAnalog);
-  $('#bid-minimum').textContent = `Mindestens ${euro(lot.minimum)}`;
+  const minimum = $('#bid-minimum');
+  const minimumText = `Mindestens ${euro(lot.minimum)}`;
+  if (minimum.textContent !== minimumText) minimum.textContent = minimumText;
   form.elements.amount.placeholder = inputEuro(lot.minimum);
   $('#bid-availability').hidden = !blocked;
   $('#bid-availability').textContent = lot.status === 'closed' ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
   form.querySelector('[type=submit]').disabled = saving || blocked;
+  form.querySelectorAll('[data-bid-add]').forEach(button => { button.disabled = blocked; });
 }
 
 function readPhoto(file) {
@@ -953,10 +970,10 @@ modal.addEventListener('close', () => {
 });
 
 function connectionStatus(connected) {
-  if (online === connected) return;
   online = connected;
   live.dataset.status = connected ? 'connected' : 'offline';
-  live.textContent = connected ? 'Live verbunden' : 'Verbindung unterbrochen';
+  const label = connected ? (streamReady ? 'Live verbunden' : 'Automatisch aktualisiert') : 'Verbindung unterbrochen';
+  if (live.textContent !== label) live.textContent = label;
 }
 async function loadView() {
   try {
@@ -988,12 +1005,45 @@ async function loadView() {
   }
 }
 function refresh() {
-  if (reading) return reading;
+  if (reading) {
+    refreshRequested = true;
+    return reading;
+  }
   clearTimeout(retryTimer);
   reading = loadView().finally(() => {
     reading = undefined;
-    retryTimer = setTimeout(refresh, 2000);
+    if (refreshRequested) {
+      refreshRequested = false;
+      refresh();
+    } else if (!streamReady || !online) {
+      retryTimer = setTimeout(refresh, 2000);
+    }
   });
   return reading;
 }
+function receiveStreamSignal() {
+  streamReady = true;
+  clearTimeout(streamWatchdog);
+  streamWatchdog = setTimeout(usePolling, 18000);
+  if (online) connectionStatus(true);
+}
+function usePolling() {
+  const wasReady = streamReady;
+  clearTimeout(streamWatchdog);
+  streamReady = false;
+  if (online) connectionStatus(true);
+  if (wasReady) refresh();
+}
+if ('EventSource' in window) {
+  const events = new EventSource('/api/events');
+  events.addEventListener('update', () => {
+    receiveStreamSignal();
+    refresh();
+  });
+  events.addEventListener('heartbeat', receiveStreamSignal);
+  events.addEventListener('error', usePolling);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refresh();
+});
 refresh();
