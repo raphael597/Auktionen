@@ -1,19 +1,19 @@
 import os, tempfile, unittest, base64, io, uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import BoundedSemaphore
 from unittest.mock import patch
 from PIL import Image
 import qrcode
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
 os.environ.update(DATA_DIR=TMP.name, ADMIN_PASSWORD='test-only-password-1234567',
                   TEAM_PASSWORD='Team-789', PUBLIC_URL='https://auction.example.org')
-from app import STAFF_COOKIE, STAFF_SESSION_SECONDS, accept_bid, app, db, public_location
+from app import STAFF_COOKIE, STAFF_SESSION_SECONDS, app, db, public_location, rows
 class AuctionTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app, base_url='https://auction.example.org')
-        self.admin = TestClient(app, base_url='https://auction.example.org')
+        self.client = TestClient(app, base_url='https://auction.example.org', client=(f'guest-{uuid.uuid4()}', 50000))
+        self.admin = TestClient(app, base_url='https://auction.example.org', client=(f'admin-{uuid.uuid4()}', 50000))
         self.headers = {'X-Auction-Request': '1'}
         login = self.admin.post('/api/admin/login', headers=self.headers, json={'password': os.environ['ADMIN_PASSWORD']})
         self.assertEqual(login.status_code, 200, login.text)
@@ -66,6 +66,10 @@ class AuctionTests(unittest.TestCase):
                 self.assertNotIn('set-cookie', rejected.headers)
             self.assertEqual(self.post('/api/admin/login', {'password': 'falsches-passwort'}).status_code, 429)
             self.assertEqual(self.client.get('/api/admin').status_code, 401)
+            limited = self.post('/api/admin/login', {'password': os.environ['ADMIN_PASSWORD']})
+            self.assertEqual(limited.status_code, 429)
+            self.assertEqual(limited.headers['retry-after'], str(60 - 1_900_000_120 % 60))
+        with patch('app.time.time', return_value=1_900_000_180):
             self.assertEqual(self.post('/api/admin/login', {'password': os.environ['ADMIN_PASSWORD']}).status_code, 200)
 
     def test_team_can_bid_with_only_onsite_contacts_and_no_management_permissions(self):
@@ -266,14 +270,55 @@ class AuctionTests(unittest.TestCase):
         self.assertTrue(set(ids).issubset({lot['id'] for lot in admin['trees']}))
 
     def test_refused_bid_still_counts_towards_the_online_rate_limit(self):
-        client = str(uuid.uuid4())
         with patch.dict(os.environ, {'BIDS_PER_IP_MINUTE': '1'}):
-            with self.assertRaises(HTTPException) as refused:
-                accept_bid(self.id, self.payload('9'), 'online', client)
-            self.assertEqual(refused.exception.status_code, 409)
-            with self.assertRaises(HTTPException) as limited:
-                accept_bid(self.id, self.payload('10'), 'online', client)
-            self.assertEqual(limited.exception.status_code, 429)
+            self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload('9')).status_code, 409)
+            response = self.post(f'/api/bid/{self.id}', self.payload())
+            self.assertEqual(response.status_code, 429)
+            self.assertIn('retry-after', response.headers)
+
+    def test_public_queue_backpressure_leaves_onsite_bids_available(self):
+        with patch('app.online_bid_slots', BoundedSemaphore(0)):
+            response = self.post(f'/api/bid/{self.id}', self.payload())
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.headers['retry-after'], '1')
+            self.assertEqual(self.post(f'/api/admin/bid/{self.id}', self.payload(), True).status_code, 200)
+
+    def test_small_request_limit_and_authenticated_image_upload(self):
+        large_payload = {'name': 'a' * 33_000}
+        bid = self.post(f'/api/bid/{self.id}', large_payload)
+        self.assertEqual(bid.status_code, 413)
+        self.assertEqual(bid.headers['cache-control'], 'no-store')
+        self.assertEqual(self.post('/api/admin/tree', large_payload).status_code, 401)
+        self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload()).status_code, 200)
+
+    def test_public_catalog_and_detail_share_a_snapshot_until_commit(self):
+        with patch('app.rows', wraps=rows) as queries:
+            for path in ('/api/trees', f'/api/trees?lot_number={self.id}&ref={self.id}', '/api/trees'):
+                self.assertEqual(self.client.get(path).status_code, 200)
+            self.assertEqual(queries.call_count, 1)
+            self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload()).status_code, 200)
+            updated = self.client.get('/api/trees').json()
+            lot = next(lot for lot in updated['trees'] if lot['id'] == self.id)
+            self.assertEqual(lot['highest'], 1000)
+            self.assertNotIn('winner', lot)
+            self.assertEqual(queries.call_count, 2)
+
+    def test_public_photo_revalidation_respects_availability(self):
+        uri = f'/photo/{self.id}'
+        initial = self.client.get(uri)
+        self.assertEqual(initial.status_code, 200)
+        self.assertIn('must-revalidate', initial.headers['cache-control'])
+        headers = {'If-None-Match': initial.headers['etag']}
+        cached = self.client.get(uri, headers=headers)
+        self.assertEqual((cached.status_code, cached.content), (304, b''))
+        self.assertEqual(self.post(f'/api/admin/tree/{self.id}/trash', {}, True).status_code, 200)
+        self.assertEqual(self.client.get(uri, headers=headers).status_code, 404)
+
+    def test_live_connection_admission_returns_retry_hint(self):
+        with patch('app.MAX_LIVE_CONNECTIONS', 0):
+            response = self.client.get('/api/events')
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.headers['retry-after'], '5')
     def test_binding_and_race(self):
         path=f'/api/bid/{self.id}'
         self.assertEqual(self.post(path,self.payload(consent=False)).status_code,400)
