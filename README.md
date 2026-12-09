@@ -78,6 +78,7 @@ Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar 
 - Analoge Gebote über „Gebot vor Ort“ eintragen. Die Zustimmung der bietenden Person muss tatsächlich vorliegen. Falsche Einträge über „Korrigieren“ mit Begründung stornieren und ggf. atomar durch ein neues verbindliches analoges Gebot ersetzen. Alte Einträge bleiben im Protokoll.
 - Über „Pausieren“ lassen sich Online-Gebote bis zum gemeinsamen Ende unterbrechen. Gebote vor Ort bleiben bis zur Endzeit möglich. Zum gemeinsamen Ende schließt der Server alle offenen Lose und sperrt Online- und Vor-Ort-Gebote. Geschlossene Lose sind im Katalog als beendet markiert.
 - Nach Ablauf erscheint die „Zuschlagsliste“ in der Auktionsleitung. Sie enthält Name, Telefonnummer und Preis des jeweils höchsten gültigen Gebots pro Los und lässt sich als CSV herunterladen. Zahlung und Abholung erfolgen vor Ort.
+- Die Fotos und Angaben eines beendeten Loses bleiben über den Katalog und den Los-QR erreichbar. Über „Auktion wieder starten“ kann die Auktionsleitung eine neue Endzeit festlegen. Gemeinsam beendete Lose öffnen wieder, Gebote und Protokoll bleiben erhalten. Bereits mitgeteilte Zuschläge vor dem Neustart klären.
 
 ## Bewusste Entscheidungen und Grenzen
 
