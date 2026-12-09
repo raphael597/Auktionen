@@ -275,7 +275,11 @@ function renderDetail() {
   $('#detail-minimum').textContent = demo ? 'Dieses Demo-Los dient zur Ansicht.' : closed
     ? (lot.highest === null ? 'Ohne Zuschlag beendet.' : 'Der Zuschlag wurde erteilt.')
     : lot.paused ? 'Online-Gebote sind vorübergehend pausiert.' : `Nächstes Mindestgebot ${euro(lot.minimum)}`;
-  $('.detail-note').hidden = demo;
+  const paymentNote = $('.detail-note');
+  paymentNote.hidden = demo;
+  paymentNote.textContent = data.closes_at
+    ? 'Zum Auktionsende zählt das höchste gültige Gebot. Bezahlt wird vor Ort.'
+    : 'Der Zuschlag erfolgt durch die Auktionsleitung. Bezahlt wird vor Ort.';
   showDeadlineText($('#detail-deadline'));
   if (demo) $('#detail-deadline').hidden = true;
   $('.detail-bid').hidden = !bidding;
@@ -931,7 +935,7 @@ $('#privacy').onclick = () => {
     <p>Verantwortlich: ${escape(details.organizer)}<br>Kontakt: ${escape(details.contact)}</p>
     <p>Wir verarbeiten Namen, Telefonnummer, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger sind die Auktionsleitung und ggf. Hosting-Dienstleister. Daten werden nach Abwicklung gelöscht, soweit keine Aufbewahrungspflichten entgegenstehen.</p>
     <p>Betroffene können Auskunft, Berichtigung, Löschung, Einschränkung und ggf. Datenübertragbarkeit verlangen und sich bei einer Datenschutzaufsicht beschweren. Soweit die Verarbeitung auf berechtigtem Interesse beruht, besteht ein Widerspruchsrecht.</p>
-    <p>${escape(details.terms)} Der Zuschlag wird von der Leitung erteilt. Die Mindeststeigerung beträgt 1 €. Bezahlt wird vor Ort. Fehlerhafte Gebote können nachvollziehbar storniert werden.</p>
+    <p>${escape(details.terms)} ${data?.closes_at ? 'Zum Auktionsende zählt das höchste gültige Gebot.' : 'Der Zuschlag wird von der Leitung erteilt.'} Die Mindeststeigerung beträgt 1 €. Bezahlt wird vor Ort. Fehlerhafte Gebote können vor Auktionsende nachvollziehbar storniert werden.</p>
     </div>`);
 };
 dismiss.onclick = () => { if (!saving) modal.close(); };
