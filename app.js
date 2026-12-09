@@ -8,7 +8,8 @@ const dismiss = $('#dismiss');
 const live = $('#live');
 const isAdmin = location.pathname === '/admin';
 const isPresentation = location.pathname === '/anzeige';
-const lotId = Number(location.pathname.split('/')[2]) || 0;
+const lotNumber = location.pathname.match(/^\/baum\/([0-9]+)\/?$/)?.[1];
+const lotReference = new URLSearchParams(location.search).get('ref') ?? history.state?.auctionLotId;
 const maxPhotos = 8;
 const maxPhotoBytes = 8_000_000;
 const plannedLots = 5;
@@ -54,6 +55,7 @@ let reading;
 let saving = false;
 let view = '';
 let signature = '';
+let lotId;
 let search = '';
 let selectedId;
 let mobileDetail = false;
@@ -138,6 +140,28 @@ function price(lot) {
 }
 function displayNumber(number) {
   return String(number).padStart(2, '0');
+}
+function lotPath(lot) {
+  return `/baum/${lot.lot_number}`;
+}
+function lotLink(lot) {
+  return `${lotPath(lot)}?ref=${lot.id}`;
+}
+function lotRequest(number, ref) {
+  const query = new URLSearchParams({ include_demo: 'true', lot_number: number });
+  if (ref != null) query.set('ref', ref);
+  return '/api/trees?' + query;
+}
+function resolveDetailAddress(view) {
+  const lot = view.trees.find(item => item.id === view.selected_lot);
+  if (!lot) return;
+  lotId = lot.id;
+  const address = new URL(location.href);
+  if (address.pathname !== lotPath(lot) || address.searchParams.has('ref')) {
+    address.pathname = lotPath(lot);
+    address.searchParams.delete('ref');
+    history.replaceState({ ...history.state, auctionLotId: lot.id }, '', address);
+  }
 }
 function photoUrl(lotId, photo = 0) {
   return photo ? `/photo/${lotId}/${photo}` : `/photo/${lotId}`;
@@ -239,7 +263,7 @@ function renderCatalogLots() {
   const grid = $('#catalog-grid');
   const focused = document.activeElement?.closest('[data-lot-link]')?.dataset.lotLink;
   grid.innerHTML = lots.map(lot => `
-    <a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}">
+    <a class="lot-card" data-lot-link="${lot.id}" href="${lotLink(lot)}">
       <div class="lot-media">${lotImage(lot)}</div>
       <div class="lot-body">
         <div class="lot-meta"><span class="lot-number">Los ${displayNumber(lot.lot_number)}</span>${badge(lot)}</div>
@@ -551,7 +575,7 @@ function renderAdmin() {
     <strong>${euro(total)}</strong> Zuschläge`;
   $('#create-demo').hidden = Boolean(demo);
   $('#view-demo').hidden = !demo;
-  if (demo) $('#view-demo').href = `/baum/${demo.id}`;
+  if (demo) $('#view-demo').href = lotLink(demo);
   const finished = Boolean(data.closed_at);
   const deadline = $('#admin-deadline');
   const endText = deadlineText() || 'Noch keine Endzeit festgelegt';
@@ -701,7 +725,7 @@ function lotActions(lot) {
   if (lot.status === 'demo' || lot.status === 'draft') {
     const publish = data.closed_at ? '' : `<button class="button button--primary" type="button" data-action="publish" data-id="${lot.id}">Als Live-Los veröffentlichen</button>`;
     const label = lot.status === 'demo' ? 'Demo ansehen' : 'QR-Ziel ansehen';
-    return `${publish}<a class="button button--secondary" href="/baum/${lot.id}">${label} ${icon('arrow')}</a>`;
+    return `${publish}<a class="button button--secondary" href="${lotLink(lot)}">${label} ${icon('arrow')}</a>`;
   }
   if (lot.status === 'closed') {
     return data.closes_at ? '' : `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`;
@@ -711,7 +735,7 @@ function lotActions(lot) {
     <button class="button button--secondary" type="button" data-action="scan">${icon('qr')} QR scannen</button>${close}`;
 }
 
-function scanTree(value) {
+async function scanTree(value, active) {
   let url;
   try {
     url = new URL(value);
@@ -723,12 +747,25 @@ function scanTree(value) {
       (url.origin !== location.origin && !data.public_origins.includes(url.origin))) {
     return 'Das ist kein Baum-QR-Code dieser Auktion.';
   }
-  const id = Number(match[1]);
-  const lot = Number.isSafeInteger(id) && data.trees.find(item => item.id === id);
-  if (!lot) return 'Dieses Los gibt es in der Auktion nicht.';
-  if (lot.status !== 'open') return lot.status === 'closed'
+  let link;
+  try {
+    link = await api(lotRequest(match[1], url.searchParams.get('ref')));
+  } catch {
+    return 'Der QR-Code konnte gerade nicht geprüft werden.';
+  }
+  if (!active()) return '';
+  const linked = link.trees.find(item => item.id === link.selected_lot);
+  if (!linked) return 'Dieses Los gibt es in der Auktion nicht.';
+  if (linked.status !== 'open') return linked.status === 'closed'
     ? 'Dieses Los ist beendet. Dafür werden keine Gebote angenommen.'
     : 'Dieses Los ist noch nicht zum Bieten freigegeben.';
+  let lot = data.trees.find(item => item.id === linked.id);
+  if (!lot || lot.status !== 'open') {
+    await refresh();
+    if (!active()) return '';
+    lot = data.trees.find(item => item.id === linked.id);
+    if (!lot || lot.status !== 'open') return 'Dieses Los ist gerade nicht zum Bieten verfügbar.';
+  }
   if (data.role === 'admin') {
     search = '';
     $('#lot-search').value = '';
@@ -1172,7 +1209,7 @@ function showFlyers(lots, opener) {
   const base = data.public_url || location.origin;
   showModal(lots.length === 1 ? `Baum-Flyer · Los ${displayNumber(lots[0].lot_number)}` : 'Baum-Flyer', `
     <div class="form-actions flyer-controls">
-      ${lots.length === 1 ? `<a class="button button--secondary" href="/baum/${lots[0].id}">QR-Ziel ansehen</a>` : ''}
+      ${lots.length === 1 ? `<a class="button button--secondary" href="${lotLink(lots[0])}">QR-Ziel ansehen</a>` : ''}
       <button class="button button--primary" type="button" id="print-flyers" disabled>Drucken / PDF</button>
     </div>
     <p data-flyer-status class="muted" role="status" hidden></p>
@@ -1183,7 +1220,7 @@ function showFlyers(lots, opener) {
         <div class="flyer-code">
           <img src="/qr/${lot.id}" alt="QR-Code für Los ${displayNumber(lot.lot_number)}">
           <p>Baum ansehen und bieten</p>
-          <span>${escape(base)}/baum/${lot.id}</span>
+          <span>${escape(base)}${lotPath(lot)}</span>
           <a class="back-link flyer-download" href="/qr/${lot.id}" download="baum-los-${displayNumber(lot.lot_number)}-qr.png">QR-PNG herunterladen</a>
         </div>
       </article>`).join('')}
@@ -1506,7 +1543,8 @@ async function loadView() {
     } else if (isPresentation) {
       next = await api('/api/presentation');
     } else {
-      next = await api(lotId ? `/api/trees?include_demo=true&draft_id=${lotId}` : '/api/trees');
+      next = await api(lotNumber ? lotRequest(lotNumber, lotReference ?? lotId) : '/api/trees');
+      if (lotNumber) resolveDetailAddress(next);
       publicData = next;
     }
     $('#privacy').disabled = false;
@@ -1524,7 +1562,7 @@ async function loadView() {
         else renderAdmin();
       }
       else if (isPresentation) renderPresentation();
-      else if (lotId) renderDetail();
+      else if (lotNumber) renderDetail();
       else renderCatalog();
     }
     updateBidDialog();

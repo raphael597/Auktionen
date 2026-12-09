@@ -91,16 +91,17 @@ export function startQrScanner(root, signal, onScan) {
       tell('Halte den Baum-QR-Code in den Rahmen.');
       let nextFrame = 0;
       let previousCode;
-      const scan = time => {
+      const scan = async time => {
         if (current !== operation) return;
         if (time >= nextFrame && video.readyState >= 2 && video.videoWidth) {
           nextFrame = time + 130;
           const code = readImage(video, video.videoWidth, video.videoHeight, 800, decoder);
-          if (code && code !== previousCode) {
-            const problem = onScan(code);
-            if (problem) tell(problem);
-          }
+          const changed = code && code !== previousCode;
           previousCode = code;
+          if (changed) {
+            const problem = await onScan(code, () => current === operation);
+            if (current === operation && problem) tell(problem);
+          }
         }
         if (current === operation) frame = requestAnimationFrame(scan);
       };
@@ -128,8 +129,8 @@ export function startQrScanner(root, signal, onScan) {
       const [decoder] = await Promise.all([loadDecoder(), image.decode()]);
       if (current !== operation) return;
       const code = readImage(image, image.naturalWidth, image.naturalHeight, 1600, decoder);
-      const problem = code ? onScan(code) : 'Auf diesem Foto wurde kein QR-Code erkannt.';
-      if (problem) tell(problem);
+      const problem = code ? await onScan(code, () => current === operation) : 'Auf diesem Foto wurde kein QR-Code erkannt.';
+      if (current === operation && problem) tell(problem);
     } catch {
       if (current === operation) tell('Das Foto konnte nicht gelesen werden. Wähle ein anderes Bild.');
     } finally {

@@ -351,12 +351,35 @@ def assets(name:str):
     if media_type:
         return FileResponse(ROOT / 'assets' / name, media_type=media_type)
     fail(404, 'Nicht gefunden')
+
+def linked_lot_id(c, number, ref):
+    if not 1 <= number < 2**63:
+        return None
+    if ref is not None:
+        if not re.fullmatch(r'[1-9][0-9]{0,18}', ref) or int(ref) >= 2**63:
+            return None
+        id = int(ref)
+    else:
+        numbered = c.execute('SELECT id FROM numbered_lots WHERE lot_number=?', (number,)).fetchone()
+        # Older QR codes used the database ID as the path.
+        id = numbered['id'] if numbered else number
+    lot = c.execute(
+        'SELECT id FROM trees WHERE id=? AND id NOT IN (SELECT tree FROM trashed_lots)', (id,),
+    ).fetchone()
+    return lot['id'] if lot else None
+
 @app.get('/api/trees')
-def public_data(include_demo: bool = False, draft_id: int | None = None):
+def public_data(include_demo: bool = False, draft_id: int | None = None,
+                lot_number: int | None = None, ref: str | None = None):
     close_due_auction()
     with db() as c:
         c.execute('BEGIN')
-        return {'trees':rows(c, include_demo=include_demo, draft_id=draft_id),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT, **auction_timing(c)}
+        selected = linked_lot_id(c, lot_number, ref) if lot_number is not None else draft_id
+        view = {'trees': rows(c, include_demo=include_demo, draft_id=selected), 'paused': paused(c),
+                'terms': TERMS, 'organizer': ORGANIZER, 'contact': CONTACT, **auction_timing(c)}
+        if lot_number is not None:
+            view['selected_lot'] = selected
+        return view
 
 @app.get('/api/events')
 async def events():
@@ -471,11 +494,21 @@ def gallery_photo(id: int, photo_id: int, r: Request):
             fail(404, 'Kein Bild')
         return Response(image['image'], media_type='image/jpeg')
 @app.get('/qr/{id}')
-def qr(id:int,r:Request,_=Depends(require_admin)):
+def qr(id: int, r: Request, _=Depends(require_admin)):
+    path = '/'
     if id:
-        with db() as c: tree(c,id)
-    base=PUBLIC or str(r.base_url).rstrip('/')
-    img=qrcode.make(base+(f'/baum/{id}' if id else '/')); b=io.BytesIO(); img.save(b,format='PNG'); return Response(b.getvalue(),media_type='image/png')
+        with db() as c:
+            lot = c.execute(
+                'SELECT lot_number FROM numbered_lots WHERE id=? AND id NOT IN (SELECT tree FROM trashed_lots)', (id,),
+            ).fetchone()
+        if not lot:
+            fail(404, 'Baum nicht gefunden.')
+        path = f'/baum/{lot["lot_number"]}?ref={id}'
+    base = PUBLIC or str(r.base_url).rstrip('/')
+    image = qrcode.make(base + path)
+    output = io.BytesIO()
+    image.save(output, format='PNG')
+    return Response(output.getvalue(), media_type='image/png')
 def image_bytes(value):
     if not value: return None
     try:
