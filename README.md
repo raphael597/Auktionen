@@ -62,11 +62,11 @@ Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar 
 
 ## Ablauf am Veranstaltungstag
 
-- Unter `/admin` die Bäume hinzufügen: Name, Beschreibung, Startpreis, Bild (JPG, PNG, WebP bis 8 MB; wird auf maximal 1600 Pixel verkleinert und als JPEG ohne EXIF gespeichert).
-- Katalog-QR oder individuelle Los-QR-Codes öffnen und über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
+- Unter `/admin` über „Los anlegen“ Name, Beschreibung und Startpreis erfassen. Pro Los sind bis zu acht Fotos möglich. JPG, PNG und WebP bis 8 MB werden auf maximal 1600 Pixel verkleinert und als JPEG ohne EXIF gespeichert. Das ausgewählte Hauptbild erscheint im Katalog und zuerst in der Losgalerie.
+- Die Losliste lässt sich nach Losnummer oder Name durchsuchen und nach Status filtern. Ein gewähltes Los zeigt den Preis, das führende Gebot, Kontaktdaten und die Historie. Katalog-QR und Los-QR-Codes lassen sich über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
 - Gäste öffnen den Katalog oder ein Los, sehen Startpreis/Höchstgebot und bieten mit Namen, Telefonnummer und verbindlicher Bestätigung. Sie erhalten eine Gebotsnummer. Die Leitung sieht Kontaktdaten; öffentlich erscheinen ausschließlich Losdaten und Beträge.
-- Analoge Gebote über „+ Analoges Gebot“ eintragen. Die Zustimmung der bietenden Person muss tatsächlich vorliegen. Falsche Einträge über „Korrigieren / Storno“ mit Begründung stornieren und ggf. atomar durch ein neues verbindliches analoges Gebot ersetzen. Alte Einträge bleiben im Protokoll.
-- „Zuschlag / Ende“ schließt das Los. Falls in der Zwischenzeit ein neues Höchstgebot eingeht, wird der Zuschlag verweigert und muss erneut bestätigt werden. „Online pausieren“ sperrt digitale Gebote, analoge bleiben möglich. Wiederöffnen nur, wenn der bereits erteilte Zuschlag wirksam geklärt wurde.
+- Analoge Gebote über „Gebot vor Ort“ eintragen. Die Zustimmung der bietenden Person muss tatsächlich vorliegen. Falsche Einträge über „Korrigieren“ mit Begründung stornieren und ggf. atomar durch ein neues verbindliches analoges Gebot ersetzen. Alte Einträge bleiben im Protokoll.
+- „Zuschlag erteilen“ schließt das Los. Falls in der Zwischenzeit ein neues Höchstgebot eingeht, wird der Zuschlag verweigert und muss erneut bestätigt werden. Über „Pausieren“ lassen sich Online-Gebote unterbrechen. Gebote vor Ort bleiben möglich. Wiederöffnen nur, wenn der bereits erteilte Zuschlag wirksam geklärt wurde.
 - Am Ende „Zuschläge CSV“ herunterladen. Die Liste enthält die Käufer, Telefonnummern und Preise aller geschlossenen Lose mit gültigem Höchstgebot. Zahlung und Abholung erfolgen vor Ort.
 
 ## Bewusste Entscheidungen und Grenzen

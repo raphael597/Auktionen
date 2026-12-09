@@ -1,27 +1,874 @@
 'use strict';
-const $=s=>document.querySelector(s), main=$('#main'), modal=$('#modal'), mc=$('#modal-content');
-const isAdmin=location.pathname==='/admin', id=Number(location.pathname.split('/')[2])||0;
-const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const eur=v=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(v/100);
-const euroInput=v=>(v/100).toFixed(2).replace('.',',');
-const state=t=>t.status==='closed'?'Beendet':t.paused?'Online pausiert':t.highest===null?'Startpreis':'Höchstgebot';
-const uid=()=>globalThis.crypto?.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-let data=null, publicData=null, rendered=false, busy=false, loading=false, signature='';
-async function api(url,body){const res=await fetch(url,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json','X-Auction-Request':'1'},body:JSON.stringify(body)});if(!res.ok){let msg='Anfrage fehlgeschlagen ('+res.status+')';try{let j=await res.json();if(typeof j.detail==='string')msg=j.detail;}catch{}throw Error(msg);}return res.json();}
-function showModal(html){mc.innerHTML=html;if(!modal.open)modal.showModal();}
-$('#dismiss').onclick=()=>modal.close();
-function notice(el,msg,error=false){el.textContent=msg;el.className='notice'+(error?' error':'');el.hidden=false;}
-function formFields(t,analog=false){return `<label><span>Gebot in Euro · mindestens ${eur(t.minimum)}</span><input name="amount" inputmode="decimal" placeholder="${euroInput(t.minimum)}" required></label><label><span>Vor- und Nachname</span><input name="name" autocomplete="name" maxlength="100" required></label><label><span>Telefonnummer</span><input name="phone" type="tel" autocomplete="tel" maxlength="40" required></label><label><input type="checkbox" name="consent" required>${esc(analog?'Ich bestätige, dass die bietende Person dieses verbindliche Gebot abgegeben hat und bei Zuschlag bezahlen muss.':publicData.terms)}</label><small>Keine Online-Zahlung. Kontaktdaten sind nur für die Leitung sichtbar.</small>`;}
-function bidForm(form,t,analog=false){let requestId=uid(), last='';form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('button[type=submit]');if(button.disabled)return;let p=Object.fromEntries(new FormData(form));p.consent=form.elements.consent.checked;const current=JSON.stringify(p);if(last&&last!==current)requestId=uid();last=current;p.request_id=requestId;button.disabled=true;busy=true;try{const result=await api((analog?'/api/admin/bid/':'/api/bid/')+t.id,p);notice(form.querySelector('[data-message]'),result.void?'Dieses Gebot wurde inzwischen storniert.':'Gebot über '+eur(result.amount)+' gespeichert. Gebotsnummer: '+result.id+'.');form.reset();requestId=uid();last='';if(!analog){showModal(`<h2>Gebot angenommen</h2><p>Dein Gebot: <strong>${eur(result.amount)}</strong></p><p>Gebotsnummer: ${result.id}. Andere können dich bis zum Zuschlag noch überbieten.</p>`);}}catch(err){notice(form.querySelector('[data-message]'),err.message,true);}finally{busy=false;button.disabled=false;refresh();}});}
-function renderCatalog(){const ts=data.trees;main.innerHTML=`<div class="eyebrow">WEIHNACHTSBASAR · LIVE</div><h1>Findet euren Weihnachtsbaum.</h1><p class="muted">Entdeckt die Bäume und bietet direkt mit eurem Handy.</p>${data.paused?'<div class="notice">Online-Gebote sind vorübergehend pausiert.</div>':''}<div class="grid catalog">${ts.map(t=>`<a class="card tile" href="/baum/${t.id}">${t.photo?`<img src="/photo/${t.id}" alt="${esc(t.title)}" loading="lazy">`:`<div class="placeholder">LOS ${t.id}</div>`}<div class="pad"><div class="row"><small>LOS ${t.id}</small><span class="state">${state(t)}</span></div><h2>${esc(t.title)}</h2><p>${esc(t.description)}</p><div class="price">${eur(t.highest??t.start)}</div><p class="compact">Details & Gebot →</p></div></a>`).join('')||'<p>Die Bäume werden in Kürze eingestellt.</p>'}</div>`;}
-function renderDetail(){const t=data.trees.find(t=>t.id===id);if(!t){main.innerHTML='<h1>Baum nicht gefunden</h1><a href="/">Zum Katalog</a>';return;}
-if(!rendered){main.innerHTML=`<a href="/">← Alle Bäume</a><div class="grid detail spaced"><section>${t.photo?`<img src="/photo/${t.id}" alt="${esc(t.title)}">`:`<div class="placeholder">LOS ${t.id}</div>`}<div class="eyebrow spaced">LOS ${t.id}</div><h1 id="tree-title">${esc(t.title)}</h1><p id="tree-desc">${esc(t.description)}</p></section><section class="card"><span id="state" class="state"></span><div id="price" class="price"></div><p id="minimum"></p><form id="bidform">${formFields(t)}<div data-message hidden role="status"></div><button type="submit" class="full">Verbindlich bieten</button></form></section></div>`;bidForm($('#bidform'),t);rendered=true;}
-$('#tree-title').textContent=t.title;$('#tree-desc').textContent=t.description;$('#state').textContent=state(t);$('#price').textContent=eur(t.highest??t.start);$('#minimum').textContent=t.status==='closed'?(t.highest===null?'Ohne Zuschlag beendet.':'Auktion beendet.'):'Nächstes Mindestgebot: '+eur(t.minimum);const f=$('#bidform');f.elements.amount.placeholder=euroInput(t.minimum);f.querySelector('label span').textContent='Gebot in Euro · mindestens '+eur(t.minimum);if(!busy)f.querySelector('button').disabled=t.status!=='open'||t.paused;}
-function renderAdmin(){const ts=data.trees;main.innerHTML=`<div class="row"><div><div class="eyebrow">AUKTIONSLEITUNG</div><h1>Live-Konsole</h1></div><div class="actions"><button data-action="new">+ Baum hinzufügen</button><button class="secondary" data-action="qr" data-id="0">Katalog-QR</button><a class="button secondary" href="/api/admin/export">Zuschläge CSV</a></div></div><div class="grid"><div class="card"><small>Offene Lose</small><div class="metric">${ts.filter(t=>t.status==='open').length}</div></div><div class="card"><small>Summe Höchstgebote</small><div class="metric">${eur(ts.reduce((s,t)=>s+(t.highest||0),0))}</div></div><div class="card"><small>Zuschläge</small><div class="metric">${eur(ts.filter(t=>t.status==='closed').reduce((s,t)=>s+(t.highest||0),0))}</div></div></div><div class="row spaced"><strong>Online-Gebote: ${data.paused?'Pausiert':'Aktiv'}</strong><button class="${data.paused?'':'danger'}" data-action="pause">${data.paused?'Freigeben':'Pausieren'}</button></div><div id="admin-error" hidden></div><div class="admin-list">${ts.map(t=>`<article class="card"><div class="row"><div><small>LOS ${t.id} · ${state(t)}</small><h2>${esc(t.title)}</h2><div class="price">${eur(t.highest??t.start)}</div></div><div class="actions"><button class="secondary" data-action="edit" data-id="${t.id}">Bearbeiten</button><button class="secondary" data-action="qr" data-id="${t.id}">QR-Code</button>${t.status==='open'?`<button data-action="manual" data-id="${t.id}">+ Analoges Gebot</button><button class="danger" data-action="close" data-id="${t.id}">Zuschlag / Ende</button>`:`<button class="secondary" data-action="open" data-id="${t.id}">Wieder öffnen</button>`}</div></div>${t.winner?`<p class="winner"><strong>${t.status==='closed'?'Käufer':'Führend'}: ${esc(t.winner.name)}</strong> · <a href="tel:${esc(t.winner.phone)}">${esc(t.winner.phone)}</a> · ${esc(t.winner.source)}</p>`:'<p class="muted">Noch kein Gebot</p>'}<details data-details="${t.id}"><summary>Gebotshistorie (${t.bids.length})</summary><div class="tablewrap"><table><thead><tr><th>Gebot</th><th>Bieter</th><th>Quelle / Zeit</th><th>Aktion</th></tr></thead><tbody>${t.bids.map(b=>`<tr class="${b.void?'void':''}"><td>${eur(b.amount)}<br>#${b.id}</td><td>${esc(b.name)}<br>${esc(b.phone)}</td><td>${esc(b.source)}<br>${esc(new Date(b.created).toLocaleTimeString('de-DE'))}</td><td>${b.void?esc(b.reason):t.status==='open'?`<button class="secondary" data-action="void" data-id="${b.id}" data-tree="${t.id}">Korrigieren / Storno</button>`:'—'}</td></tr>`).join('')}</tbody></table></div></details></article>`).join('')||'<div class="card">Noch keine Bäume. Lege das erste Los an.</div>'}</div><details class="card spaced" data-details="audit"><summary>Aktionsprotokoll</summary>${data.audit.map(a=>`<p><small>${esc(new Date(a.created).toLocaleString('de-DE'))}</small> · ${esc(a.action)} · Los ${esc(a.tree??'–')} · ${esc(a.detail)}</p>`).join('')}</details>`;}
-const fileData=f=>new Promise((resolve,reject)=>{if(!f||!f.size)return resolve(null);if(f.size>8_000_000)return reject(Error('Bild maximal 8 MB.'));let r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('Bild konnte nicht gelesen werden.'));r.readAsDataURL(f);});
-function edit(t){showModal(`<h2>${t?'Baum bearbeiten':'Baum hinzufügen'}</h2><form id="editform"><label><span>Name</span><input name="title" required maxlength="100" value="${esc(t?.title||'')}"></label><label><span>Beschreibung (Größe, Schmuck etc.)</span><textarea name="description" maxlength="1000">${esc(t?.description||'')}</textarea></label><label><span>Startpreis (€)</span><input name="start" inputmode="decimal" required value="${t?euroInput(t.start):'10,00'}"></label><label><span>Foto (JPG, PNG, WebP)</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label><div data-message hidden></div><button type="submit" class="full">Speichern</button></form>`);const f=$('#editform');f.onsubmit=async e=>{e.preventDefault();const b=f.querySelector('button');b.disabled=true;try{let p=Object.fromEntries(new FormData(f));p.photo=await fileData(f.elements.photo.files[0]);if(t)p.id=t.id;await api('/api/admin/tree',p);modal.close();refresh();}catch(err){notice(f.querySelector('[data-message]'),err.message,true);}finally{b.disabled=false;}};}
-function correct(t,b){showModal(`<h2>Gebot #${b.id} korrigieren</h2><p>${esc(b.name)} · ${eur(b.amount)}</p><form id="correction"><label><span>Grund (Pflichtfeld)</span><input name="reason" maxlength="300" required></label><label><input type="checkbox" id="replace">Durch neues verbindliches analoges Gebot ersetzen</label><div id="replacement" hidden><label><span>Neuer Betrag (€)</span><input name="amount" inputmode="decimal" value="${euroInput(b.amount)}"></label><label><span>Name</span><input name="name" value="${esc(b.name)}"></label><label><span>Telefon</span><input name="phone" value="${esc(b.phone)}"></label><label><input name="consent" type="checkbox">Die bietende Person hat das korrigierte Gebot verbindlich bestätigt.</label></div><div data-message hidden></div><button type="submit" class="danger">Korrektur speichern</button></form>`);$('#replace').onchange=e=>$('#replacement').hidden=!e.target.checked;let rid=uid();$('#correction').onsubmit=async e=>{e.preventDefault();const f=e.target,btn=f.querySelector('button');btn.disabled=true;try{const p={reason:f.elements.reason.value};if($('#replace').checked)p.replacement={name:f.elements.name.value,phone:f.elements.phone.value,amount:f.elements.amount.value,consent:f.elements.consent.checked,request_id:rid};await api('/api/admin/void/'+b.id,p);modal.close();refresh();}catch(err){notice(f.querySelector('[data-message]'),err.message,true);}finally{btn.disabled=false;}};}
-main.addEventListener('click',async e=>{const btn=e.target.closest('[data-action]');if(!btn||!isAdmin)return;const action=btn.dataset.action,t=data.trees.find(t=>t.id===Number(btn.dataset.id));try{if(action==='new'||action==='edit'){edit(t);return;}if(action==='qr'){const id=Number(btn.dataset.id),url=(data.public_url||location.origin)+(id?'/baum/'+id:'/');showModal(`<div class="qr-print"><div class="eyebrow">WEIHNACHTSBAUMAUKTION</div><h2>${id?`Los ${id} · ${esc(t.title)}`:'Alle Weihnachtsbäume'}</h2><img class="qr" src="/qr/${id}" alt="QR-Code"><p>Scannen, Baum ansehen und bieten</p><p>${esc(url)}</p><button id="print">Drucken / PDF</button></div>`);$('#print').onclick=()=>window.print();return;}if(action==='manual'){showModal(`<h2>Analoges Gebot · Los ${t.id}</h2><form id="manual">${formFields(t,true)}<div data-message hidden></div><button type="submit" class="full">Gebot erfassen</button></form>`);bidForm($('#manual'),t,true);return;}if(action==='void'){const tr=data.trees.find(x=>x.id===Number(btn.dataset.tree));correct(tr,tr.bids.find(b=>b.id===Number(btn.dataset.id)));return;}if(action==='close'){if(!confirm(t.winner?`Zuschlag für ${t.winner.name} über ${eur(t.winner.amount)} erteilen?`:'Los ohne Gebot beenden?'))return;await api('/api/admin/status/'+t.id,{action:'closed',expected_winner:t.winner?.id??null});}else if(action==='open'){if(!confirm('Los wieder öffnen? Bereits erteilten Zuschlag vorher klären.'))return;await api('/api/admin/status/'+t.id,{action:'open'});}else if(action==='pause'){await api('/api/admin/pause',{paused:!data.paused});}refresh();}catch(err){alert(err.message);refresh();}});
-$('#privacy').onclick=()=>{const p=publicData;if(!p)return;showModal(`<h2>Datenschutz & Teilnahme</h2><p>Verantwortlich: ${esc(p.organizer)}<br>Kontakt: ${esc(p.contact)}</p><p>Wir verarbeiten Namen, Telefonnummer, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger: Auktionsleitung sowie ggf. Hosting-Dienstleister. Daten werden nach Abwicklung gelöscht, soweit keine Aufbewahrungspflichten entgegenstehen.</p><p>Betroffene können Auskunft, Berichtigung, Löschung, Einschränkung und ggf. Datenübertragbarkeit verlangen und sich bei einer Datenschutzaufsicht beschweren. Soweit die Verarbeitung auf berechtigtem Interesse beruht, besteht ein Widerspruchsrecht.</p><p>${esc(p.terms)} Der Zuschlag wird von der Leitung erteilt. Mindeststeigerung: 1 €. Es gibt keine Online-Zahlung. Fehlerhafte Gebote können nachvollziehbar storniert werden.</p>`);};
-async function refresh(){if(loading)return;loading=true;try{if(isAdmin){if(!publicData)publicData=await api('/api/trees');const next=await api('/api/admin');const sig=JSON.stringify(next);if(sig!==signature&&!modal.open&&!busy){const opened=[...main.querySelectorAll('details[open]')].map(e=>e.dataset.details);data=next;renderAdmin();opened.forEach(id=>{const el=[...main.querySelectorAll('details')].find(x=>x.dataset.details===id);if(el)el.open=true;});signature=sig;}}else{data=await api('/api/trees');publicData=data;if(id)renderDetail();else{const sig=JSON.stringify(data);if(sig!==signature){renderCatalog();signature=sig;}}}$('#live').textContent='● Live · verbunden';}catch(err){$('#live').textContent='⚠ Verbindung unterbrochen';if(!data){main.textContent='Verbindung fehlgeschlagen. Bitte Seite neu laden.';}}finally{loading=false;}}
-modal.addEventListener('close',refresh);refresh();setInterval(refresh,2000);
+
+const $ = selector => document.querySelector(selector);
+const main = $('#main');
+const modal = $('#modal');
+const modalContent = $('#modal-content');
+const dismiss = $('#dismiss');
+const live = $('#live');
+const isAdmin = location.pathname === '/admin';
+const lotId = Number(location.pathname.split('/')[2]) || 0;
+const maxPhotos = 8;
+const maxPhotoBytes = 8_000_000;
+
+const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
+const shortTime = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
+const dateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+const euro = cents => money.format(cents / 100);
+const inputEuro = cents => (cents / 100).toFixed(2).replace('.', ',');
+const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[character]));
+const requestId = () => globalThis.crypto?.randomUUID?.() ??
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+
+const paths = {
+  arrow: 'M5 12h14M13 6l6 6-6 6',
+  back: 'M19 12H5m6-6-6 6 6 6',
+  check: 'm5 12.5 4.5 4.5L19 7.5',
+  down: 'm7 10 5 5 5-5',
+  plus: 'M12 5.5v13M5.5 12h13',
+  tree: 'M12 3 6.5 10H9l-5 7h16l-5-7h2.5L12 3Zm0 14v4',
+  search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1.5 4.5 4 4',
+  qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z',
+  download: 'M12 4v11m-4-4 4 4 4-4M5 16v4h14v-4',
+};
+function icon(name) {
+  return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+}
+
+let data;
+let publicData;
+let reading;
+let saving = false;
+let view = '';
+let signature = '';
+let filter = 'all';
+let search = '';
+let selectedId;
+let mobileDetail = false;
+let bidLot;
+let bidIsAnalog = false;
+let returnFocus;
+let toastTimer;
+let online;
+let retryTimer;
+
+if (isAdmin) {
+  document.title = 'Auktionsleitung · Baumauktion';
+  document.body.classList.add('admin');
+  $('#catalog-link').hidden = false;
+  $('#catalog-link').insertAdjacentHTML('beforeend', icon('arrow'));
+  $('#admin-link').hidden = true;
+}
+
+async function api(url, payload) {
+  const options = { cache: 'no-store' };
+  if (payload !== undefined) {
+    options.method = 'POST';
+    options.headers = { 'Content-Type': 'application/json', 'X-Auction-Request': '1' };
+    options.body = JSON.stringify(payload);
+  }
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    let message = `Anfrage fehlgeschlagen (${response.status}).`;
+    try {
+      const error = await response.json();
+      if (typeof error.detail === 'string') message = error.detail;
+    } catch { /* The response can come from the proxy. */ }
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+function state(lot) {
+  if (lot.status === 'closed') return ['closed', 'Beendet'];
+  if (lot.paused) return ['paused', 'Online pausiert'];
+  return ['open', 'Offen'];
+}
+function badge(lot) {
+  const [tone, label] = state(lot);
+  return `<span class="status status--${tone}">${label}</span>`;
+}
+function priceLabel(lot) {
+  if (lot.highest === null) return 'Startpreis';
+  return lot.status === 'closed' ? 'Zuschlag' : 'Höchstgebot';
+}
+function price(lot) {
+  return euro(lot.highest ?? lot.start);
+}
+function displayId(id) {
+  return String(id).padStart(2, '0');
+}
+function photoUrl(lotId, photo = 0) {
+  return photo ? `/photo/${lotId}/${photo}` : `/photo/${lotId}`;
+}
+function lotImage(lot, eager = false) {
+  return lot.photo
+    ? `<img src="${photoUrl(lot.id, lot.photos[0])}" alt="${escape(lot.title)}" ${eager ? 'fetchpriority="high"' : 'loading="lazy"'}>`
+    : `<div class="lot-placeholder" role="img" aria-label="Kein Foto vorhanden">${icon('tree')}</div>`;
+}
+function notice(element, message, error = false) {
+  element.textContent = message;
+  element.className = error ? 'notice notice--error' : 'notice notice--success';
+  element.hidden = false;
+}
+function toast(message) {
+  let element = $('#toast');
+  if (!element) {
+    element = document.createElement('div');
+    element.id = 'toast';
+    element.setAttribute('role', 'status');
+    document.body.append(element);
+  }
+  clearTimeout(toastTimer);
+  notice(element, message);
+  toastTimer = setTimeout(() => { element.hidden = true; }, 5000);
+}
+function showModal(title, content) {
+  if (!modal.open) returnFocus = document.activeElement;
+  modalContent.innerHTML = `<h2 id="modal-title">${escape(title)}</h2>${content}`;
+  modal.classList.remove('printing');
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+}
+function showEmpty(title, description, action = '') {
+  return `<div class="empty"><span class="empty-icon">${icon('tree')}</span>
+    <h3>${title}</h3><p>${description}</p>${action}</div>`;
+}
+function filters() {
+  const options = [['all', 'Alle Lose'], ['open', 'Offen'], ['closed', 'Beendet']];
+  return options.map(([key, title]) =>
+    `<button type="button" class="filter" data-action="filter" data-filter="${key}"
+      aria-pressed="${filter === key}">${title}</button>`).join('');
+}
+function visibleLots() {
+  const query = search.trim().toLocaleLowerCase('de');
+  return data.trees.filter(lot => {
+    const title = `${lot.title} Los ${lot.id} ${displayId(lot.id)}`.toLocaleLowerCase('de');
+    return (filter === 'all' || lot.status === filter) && title.includes(query);
+  });
+}
+function countLabel(count) {
+  return `${count} ${count === 1 ? 'Los' : 'Lose'}`;
+}
+function sourceLabel(source) {
+  return source === 'analog' ? 'Vor Ort' : 'Online';
+}
+function setView(name, html) {
+  if (view === name) return;
+  view = name;
+  main.innerHTML = html;
+}
+
+function renderCatalog() {
+  setView('catalog', `
+    <section class="hero" aria-labelledby="catalog-title">
+      <div class="hero-body">
+        <h1 id="catalog-title">Weihnachtsbaum&shy;auktion</h1>
+        <p>Wähle deinen Weihnachtsbaum und biete direkt mit dem Handy.</p>
+        <a class="button button--white" href="#lose">Bäume ansehen ${icon('arrow')}</a>
+      </div>
+    </section>
+    <section id="lose" class="catalog" aria-labelledby="lots-heading">
+      <div class="section-head">
+        <div><h2 id="lots-heading">Die Weihnachtsbäume</h2><p id="public-count" class="muted"></p></div>
+        <div class="filters" role="group" aria-label="Lose filtern">${filters()}</div>
+      </div>
+      <p class="notice notice--warning" id="public-paused" hidden>Online-Gebote sind vorübergehend pausiert. Gebote vor Ort sind weiterhin möglich.</p>
+      <div id="catalog-grid" class="catalog-grid"></div>
+    </section>`);
+  renderCatalogLots();
+}
+
+function renderCatalogLots() {
+  const lots = visibleLots();
+  $('#public-count').textContent = countLabel(lots.length);
+  $('#public-paused').hidden = !data.paused;
+  const grid = $('#catalog-grid');
+  const focused = document.activeElement?.closest('[data-lot-link]')?.dataset.lotLink;
+  grid.innerHTML = lots.map(lot => `
+    <a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}">
+      <div class="lot-media">${lotImage(lot)}</div>
+      <div class="lot-body">
+        <div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span>${badge(lot)}</div>
+        <h3>${escape(lot.title)}</h3>
+        <p class="lot-desc">${escape(lot.description)}</p>
+        <div class="lot-footer">
+          <div><span class="price-label">${priceLabel(lot)}</span><strong>${price(lot)}</strong></div>
+          <span class="lot-arrow" aria-hidden="true">${icon('arrow')}</span>
+        </div>
+      </div>
+    </a>`).join('') || (data.trees.length
+      ? showEmpty('Keine Lose in dieser Ansicht', 'Wähle einen anderen Filter.')
+      : showEmpty('Noch keine Bäume eingestellt', 'Sobald Lose verfügbar sind, findest du sie hier.'));
+  if (focused) grid.querySelector(`[data-lot-link="${focused}"]`)?.focus({ preventScroll: true });
+}
+
+function renderDetail() {
+  const lot = data.trees.find(item => item.id === lotId);
+  if (!lot) {
+    setView('missing', `<div class="missing"><h1>Baum nicht gefunden</h1>
+      <a class="button button--secondary" href="/">${icon('back')} Zum Katalog</a></div>`);
+    return;
+  }
+  setView('detail', `
+    <a href="/" class="back-link">${icon('back')} Alle Weihnachtsbäume</a>
+    <div class="detail-grid">
+      <div id="detail-media"></div>
+      <section class="detail-info" aria-labelledby="detail-title">
+        <div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span><span id="detail-status"></span></div>
+        <h1 id="detail-title"></h1>
+        <p class="detail-description muted" id="detail-description"></p>
+        <div class="price-panel">
+          <span class="price-label" id="detail-label"></span>
+          <strong class="big-price" id="detail-price"></strong>
+          <p class="muted" id="detail-minimum"></p>
+          <button type="button" class="button button--primary detail-bid" data-action="bid">Gebot abgeben ${icon('arrow')}</button>
+        </div>
+        <p class="detail-note">Der Zuschlag erfolgt durch die Auktionsleitung. Bezahlt wird vor Ort.</p>
+      </section>
+    </div>
+    <div class="mobile-bid" id="mobile-bid" hidden>
+      <div><span class="price-label">Mindestgebot</span><strong id="mobile-minimum"></strong></div>
+      <button type="button" class="button button--primary" data-action="bid">Bieten ${icon('arrow')}</button>
+    </div>`);
+  document.title = `${lot.title} · Baumauktion`;
+  const media = $('#detail-media');
+  const gallerySignature = JSON.stringify([lot.title, lot.photos]);
+  if (media.dataset.gallery !== gallerySignature) {
+    renderGallery(media, lot);
+    media.dataset.gallery = gallerySignature;
+  }
+  $('#detail-title').textContent = lot.title;
+  $('#detail-description').textContent = lot.description;
+  $('#detail-description').hidden = !lot.description;
+  $('#detail-status').innerHTML = badge(lot);
+  $('#detail-label').textContent = priceLabel(lot);
+  $('#detail-price').textContent = price(lot);
+  const closed = lot.status === 'closed';
+  $('#detail-minimum').textContent = closed
+    ? (lot.highest === null ? 'Ohne Zuschlag beendet.' : 'Der Zuschlag wurde erteilt.')
+    : lot.paused ? 'Online-Gebote sind vorübergehend pausiert.' : `Nächstes Mindestgebot ${euro(lot.minimum)}`;
+  $('.detail-bid').hidden = closed || lot.paused;
+  $('#mobile-bid').hidden = closed || lot.paused;
+  $('#mobile-minimum').textContent = euro(lot.minimum);
+}
+
+function renderGallery(media, lot) {
+  if (lot.photos.length < 2) {
+    media.innerHTML = `<div class="detail-media">${lotImage(lot, true)}</div>`;
+    return;
+  }
+  const photos = lot.photos;
+  media.innerHTML = `<section class="gallery" aria-label="Bildergalerie">
+    <div class="gallery-stage">
+      <div class="gallery-track" tabindex="0" aria-label="Bilder durchblättern">
+        ${photos.map((photo, index) => `<div class="detail-media gallery-slide">
+          <img src="${photoUrl(lot.id, photo)}" alt="${escape(lot.title)} · Bild ${index + 1}"
+            ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'}>
+        </div>`).join('')}
+      </div>
+      <button class="icon-button gallery-prev" type="button" aria-label="Vorheriges Bild">${icon('back')}</button>
+      <button class="icon-button gallery-next" type="button" aria-label="Nächstes Bild">${icon('arrow')}</button>
+      <span class="gallery-count" role="status"></span>
+    </div>
+    <div class="gallery-thumbs">
+      ${photos.map((photo, index) => `<button type="button" aria-label="Bild ${index + 1} anzeigen" data-index="${index}">
+        <img src="${photoUrl(lot.id, photo)}" alt="" loading="lazy">
+      </button>`).join('')}
+    </div></section>`;
+  const track = media.querySelector('.gallery-track');
+  const thumbs = Array.from(media.querySelectorAll('[data-index]'));
+  const prev = media.querySelector('.gallery-prev');
+  const next = media.querySelector('.gallery-next');
+  const count = media.querySelector('.gallery-count');
+  let active = 0;
+  function update(position) {
+    active = position;
+    thumbs.forEach((thumb, index) => {
+      if (index === active) thumb.setAttribute('aria-current', 'true');
+      else thumb.removeAttribute('aria-current');
+    });
+    prev.disabled = active === 0;
+    next.disabled = active === photos.length - 1;
+    count.textContent = `${active + 1} / ${photos.length}`;
+  }
+  function select(index) {
+    const position = Math.max(0, Math.min(photos.length - 1, index));
+    track.scrollTo({ left: position * track.clientWidth, behavior: 'instant' });
+    update(position);
+  }
+  prev.onclick = () => select(active - 1);
+  next.onclick = () => select(active + 1);
+  thumbs.forEach((button, index) => { button.onclick = () => select(index); });
+  track.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    select(active + (event.key === 'ArrowRight' ? 1 : -1));
+  });
+  track.addEventListener('scroll', () => {
+    const position = Math.round(track.scrollLeft / track.clientWidth);
+    if (position !== active && position >= 0 && position < photos.length) update(position);
+  }, { passive: true });
+  update(0);
+}
+
+function renderAdmin() {
+  setView('admin', `
+    <section class="desk-heading" aria-labelledby="desk-title">
+      <div><h1 id="desk-title">Auktionsleitung</h1><p class="muted" id="admin-summary"></p></div>
+      <button class="button button--primary" type="button" data-action="new">${icon('plus')} Los anlegen</button>
+    </section>
+    <section class="desk-tools" aria-label="Auktion verwalten">
+      <div class="desk-current">
+        <span id="admin-bidding" class="status"></span>
+        <button class="text-button underlined" type="button" data-action="pause" id="pause-button"></button>
+      </div>
+      <div class="desk-utilities">
+        <button class="button button--secondary" type="button" data-action="qr" data-id="0">${icon('qr')} Katalog-QR</button>
+        <a class="button button--secondary" href="/api/admin/export">${icon('download')} Zuschläge CSV</a>
+        <button class="button button--secondary" type="button" data-action="audit">Protokoll</button>
+      </div>
+    </section>
+    <section class="desk" id="desk" aria-label="Lose verwalten">
+      <aside class="desk-list" aria-labelledby="desk-list-title">
+        <h2 id="desk-list-title">Lose <span id="admin-count"></span></h2>
+        <label class="search">${icon('search')}<input id="lot-search" type="search" aria-label="Los suchen" placeholder="Los suchen" autocomplete="off"></label>
+        <div class="filters" role="group" aria-label="Lose filtern">${filters()}</div>
+        <div id="admin-list"></div>
+      </aside>
+      <div class="desk-detail" id="desk-detail"></div>
+    </section>`);
+  const total = data.trees.filter(lot => lot.status === 'closed').reduce((sum, lot) => sum + (lot.highest ?? 0), 0);
+  const openCount = data.trees.filter(lot => lot.status === 'open').length;
+  $('#admin-summary').innerHTML = `<strong>${openCount}</strong> offen <span aria-hidden="true">·</span>
+    <strong>${data.trees.length - openCount}</strong> beendet <span aria-hidden="true">·</span>
+    <strong>${euro(total)}</strong> Zuschläge`;
+  const bidding = $('#admin-bidding');
+  bidding.className = `status status--${data.paused ? 'paused' : 'open'}`;
+  bidding.textContent = data.paused ? 'Online-Gebote pausiert' : 'Online-Gebote offen';
+  $('#pause-button').textContent = data.paused ? 'Freigeben' : 'Pausieren';
+  renderAdminLots();
+}
+function renderAdminLots() {
+  const lots = visibleLots();
+  const previous = selectedId;
+  selectedId = lots.find(lot => lot.id === selectedId)?.id ?? lots[0]?.id;
+  if (selectedId !== previous) mobileDetail = false;
+  $('#desk').classList.toggle('desk--selected', mobileDetail);
+  $('#admin-count').textContent = lots.length;
+  const list = $('#admin-list');
+  const focusedLot = document.activeElement?.closest('[data-action="select"]')?.dataset.id;
+  list.innerHTML = lots.map(lot => `
+    <button class="desk-lot" type="button" aria-pressed="${lot.id === selectedId}" data-action="select" data-id="${lot.id}">
+      <span class="desk-thumb">${lotImage(lot)}</span>
+      <span class="desk-lot-name"><small>Los ${displayId(lot.id)} · ${state(lot)[1]}</small><strong>${escape(lot.title)}</strong></span>
+      <span class="desk-lot-price">${price(lot)}</span>
+    </button>`).join('') || `<p class="list-empty">${data.trees.length ? 'Keine passenden Lose.' : 'Noch keine Lose.'}</p>`;
+  if (focusedLot) list.querySelector(`[data-id="${focusedLot}"]`)?.focus({ preventScroll: true });
+  renderAdminLot(lots.find(lot => lot.id === selectedId));
+}
+function renderAdminLot(lot) {
+  const panel = $('#desk-detail');
+  const focused = panel.contains(document.activeElement) ? document.activeElement.dataset : {};
+  if (!lot) {
+    panel.innerHTML = data.trees.length
+      ? showEmpty('Kein Los ausgewählt', 'Passe die Suche oder den Filter an.')
+      : showEmpty('Das erste Los anlegen', 'Erfasse Name, Startpreis und optional ein Foto.',
+          `<button class="button button--secondary" type="button" data-action="new">${icon('plus')} Los anlegen</button>`);
+    return;
+  }
+  const closed = lot.status === 'closed';
+  const bids = lot.bids;
+  panel.innerHTML = `
+    <button class="back-link desk-back" type="button" data-action="back">${icon('back')} Zur Losliste</button>
+    <div class="desk-lot-head">
+      <div><div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span>${badge(lot)}</div>
+      <h2>${escape(lot.title)}</h2></div>
+      <div class="lot-actions">
+        <button class="button button--secondary" type="button" data-action="edit" data-id="${lot.id}">Bearbeiten</button>
+        <button class="button button--secondary" type="button" data-action="qr" data-id="${lot.id}">${icon('qr')} QR-Code</button>
+      </div>
+    </div>
+    ${lot.description ? `<p class="desk-description muted">${escape(lot.description)}</p>` : ''}
+    <div class="desk-price">
+      <div><span class="price-label">${priceLabel(lot)}</span><strong class="big-price">${price(lot)}</strong></div>
+      <div class="desk-winner">${lot.winner
+        ? `<span class="price-label">${closed ? 'Käufer' : 'Führendes Gebot'}</span><strong>${escape(lot.winner.name)}</strong>
+          <a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a>`
+        : '<span class="muted">Noch kein Gebot</span>'}</div>
+    </div>
+    <div class="desk-actions">
+      ${closed ? `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`
+        : `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>
+          <button class="button button--secondary" type="button" data-action="close" data-id="${lot.id}">${lot.winner ? 'Zuschlag erteilen' : 'Los beenden'}</button>`}
+    </div>
+    <section class="history" aria-label="Gebotshistorie">
+      <h3>Gebotshistorie <span>${bids.length}</span></h3>
+      ${bids.length ? `<ul class="bids">${bids.map(bid => bidRow(bid, lot)).join('')}</ul>`
+        : '<p class="muted history-empty">Online-Gebote und Gebote vor Ort erscheinen hier.</p>'}
+    </section>`;
+  if (focused.action) {
+    const buttons = panel.querySelectorAll('[data-action]');
+    Array.from(buttons).find(button => button.dataset.action === focused.action && button.dataset.id === focused.id)
+      ?.focus({ preventScroll: true });
+  }
+}
+function bidRow(bid, lot) {
+  const leading = lot.winner?.id === bid.id;
+  return `<li class="bid-row">
+    <div class="bid-person"><strong>${escape(bid.name)}</strong><small>${sourceLabel(bid.source)} · ${shortTime.format(new Date(bid.created))} · #${bid.id}</small></div>
+    <div class="bid-amount"><strong>${euro(bid.amount)}</strong>
+      ${bid.void ? '<small class="status status--closed">Storniert</small>'
+        : leading ? `<small class="status status--open">${lot.status === 'closed' ? 'Zuschlag' : 'Führend'}</small>` : ''}</div>
+    ${bid.void ? `<p class="void-reason muted">${escape(bid.reason)}</p>`
+      : lot.status === 'open' ? `<button class="text-button underlined bid-correct" type="button" data-action="void" data-id="${bid.id}" data-lot="${lot.id}">Korrigieren</button>` : ''}
+  </li>`;
+}
+
+function formMessage() {
+  return '<p data-message role="status" hidden></p>';
+}
+function setSaving(value) {
+  saving = value;
+  dismiss.disabled = value;
+}
+function bindForm(form, submit) {
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type=submit]');
+    if (saving || button.disabled) return;
+    const message = form.querySelector('[data-message]');
+    button.disabled = true;
+    message.hidden = true;
+    setSaving(true);
+    try {
+      await submit(new FormData(form));
+    } catch (error) {
+      notice(message, error.message, true);
+    } finally {
+      button.disabled = false;
+      setSaving(false);
+      if (reading) await reading;
+      refresh();
+    }
+  });
+}
+function bindConfirmation(url, payload, success) {
+  bindForm($('#confirm-form'), async () => {
+    await api(url, payload);
+    modal.close();
+    toast(success);
+  });
+}
+function confirmAction(title, text, label, url, payload, success, danger = false) {
+  showModal(title, `<p class="modal-description">${escape(text)}</p>
+    <form id="confirm-form">${formMessage()}<div class="form-actions">
+    <button class="button button--secondary" type="button" id="cancel-action">Abbrechen</button>
+    <button class="button button--${danger ? 'danger' : 'primary'}" type="submit">${label}</button></div></form>`);
+  $('#cancel-action').onclick = () => { if (!saving) modal.close(); };
+  bindConfirmation(url, payload, success);
+}
+function inputLabel(text, input) {
+  return `<label class="field"><span>${text}</span>${input}</label>`;
+}
+function consentLabel(text, required = true) {
+  return `<label class="consent"><input type="checkbox" name="consent" ${required ? 'required' : ''}>
+    <span>${escape(text)}</span></label>`;
+}
+function showBid(lot, analog = false) {
+  showModal(analog ? 'Gebot vor Ort erfassen' : 'Gebot abgeben',
+    `<p class="modal-description">Los ${displayId(lot.id)} · ${escape(lot.title)}</p>
+      <form class="stack-form" id="bid-form">
+        <p id="bid-availability" class="notice notice--warning" hidden></p>
+        ${inputLabel('Gebot in Euro', '<input name="amount" inputmode="decimal" required>')}
+        <div class="minimum-choice"><span id="bid-minimum"></span>
+          <button type="button" class="text-button underlined" id="fill-minimum">Übernehmen</button></div>
+        ${inputLabel('Vor- und Nachname', '<input name="name" autocomplete="name" maxlength="100" required>')}
+        ${inputLabel('Telefonnummer', '<input type="tel" name="phone" autocomplete="tel" maxlength="40" required>')}
+        ${consentLabel(analog
+          ? 'Ich bestätige, dass die bietende Person dieses Gebot verbindlich abgegeben hat und bei Zuschlag bezahlen muss.'
+          : publicData.terms)}
+        ${formMessage()}
+        <button class="button button--primary form-submit" type="submit">${analog ? 'Gebot speichern' : 'Verbindlich bieten'}</button>
+      </form>`);
+  bidLot = lot.id;
+  bidIsAnalog = analog;
+  const form = $('#bid-form');
+  let idempotencyKey = requestId();
+  let previous;
+  $('#fill-minimum').onclick = () => {
+    const current = data.trees.find(item => item.id === lot.id);
+    form.elements.amount.value = inputEuro(current.minimum);
+    form.elements.amount.focus();
+  };
+  updateBidDialog();
+  bindForm(form, async fields => {
+    const payload = Object.fromEntries(fields);
+    payload.consent = form.elements.consent.checked;
+    const current = JSON.stringify(payload);
+    if (previous && previous !== current) idempotencyKey = requestId();
+    previous = current;
+    payload.request_id = idempotencyKey;
+    const path = analog ? '/api/admin/bid/' : '/api/bid/';
+    const result = await api(path + lot.id, payload);
+    bidLot = undefined;
+    if (analog) {
+      modal.close();
+      toast(result.void ? 'Dieses Gebot wurde inzwischen storniert.' : `Gebot #${result.id} über ${euro(result.amount)} gespeichert.`);
+      return;
+    }
+    const message = result.void ? 'Dieses Gebot wurde inzwischen storniert.'
+      : 'Andere können dich bis zum Zuschlag noch überbieten.';
+    showModal(result.void ? 'Gebot storniert' : 'Gebot angenommen',
+      `<div class="receipt">${icon(result.void ? 'tree' : 'check')}<strong>${euro(result.amount)}</strong>
+      <span>Gebotsnummer #${result.id}</span></div><p class="modal-description receipt-note">${message}</p>
+      <button class="button button--primary form-submit" id="finish-bid" type="button">Fertig</button>`);
+    $('#finish-bid').onclick = () => modal.close();
+    $('#finish-bid').focus();
+  });
+}
+function updateBidDialog() {
+  if (!bidLot || !modal.open) return;
+  const lot = data.trees.find(item => item.id === bidLot);
+  const form = $('#bid-form');
+  if (!lot || !form) return;
+  const blocked = lot.status === 'closed' || (lot.paused && !bidIsAnalog);
+  $('#bid-minimum').textContent = `Mindestens ${euro(lot.minimum)}`;
+  form.elements.amount.placeholder = inputEuro(lot.minimum);
+  $('#bid-availability').hidden = !blocked;
+  $('#bid-availability').textContent = lot.status === 'closed' ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
+  form.querySelector('[type=submit]').disabled = saving || blocked;
+}
+
+function readPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Das Foto konnte nicht gelesen werden.'));
+    reader.readAsDataURL(file);
+  });
+}
+async function preparePhoto(file) {
+  const transferLimit = 850_000;
+  if (file.size > maxPhotoBytes) throw new Error('Das Foto darf höchstens 8 MB groß sein.');
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Bitte lade ein JPG-, PNG- oder WebP-Foto hoch.');
+  }
+  if (file.size <= transferLimit) return readPhoto(file);
+
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    for (const edge of [1600, 1200, 800]) {
+      const ratio = Math.min(1, edge / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+      const context = canvas.getContext('2d', { alpha: false });
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const photo = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .8));
+      if (photo && photo.size <= transferLimit) return readPhoto(photo);
+    }
+    throw new Error('Das Foto konnte nicht verkleinert werden.');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+function photoEditor(form, lot) {
+  const previous = lot?.photos ?? [];
+  const items = previous.map((id, index) => ({ id, url: photoUrl(lot.id, id), name: `Bild ${index + 1}` }));
+  const list = form.querySelector('#photo-list');
+  const field = form.elements.photos;
+  const message = form.querySelector('#photo-message');
+  const save = form.querySelector('[type=submit]');
+
+  function render() {
+    list.innerHTML = items.map((item, index) => `<li class="photo-editor-item">
+      <img src="${item.url}" alt="">
+      <div><strong>${escape(item.name)}</strong>
+        ${index === 0 ? '<small class="status status--open">Hauptbild</small>'
+          : `<button type="button" class="text-button underlined" data-cover="${index}">Als Hauptbild</button>`}
+      </div>
+      <button type="button" class="icon-button" data-remove="${index}" aria-label="${escape(item.name)} entfernen">×</button>
+    </li>`).join('');
+  }
+  render();
+  list.onclick = event => {
+    const cover = event.target.closest('[data-cover]');
+    const remove = event.target.closest('[data-remove]');
+    if (cover) items.unshift(...items.splice(Number(cover.dataset.cover), 1));
+    else if (remove) items.splice(Number(remove.dataset.remove), 1);
+    else return;
+    render();
+    (list.querySelector('[data-cover], [data-remove]') ?? field).focus();
+  };
+  field.onchange = async () => {
+    const files = Array.from(field.files);
+    field.value = '';
+    if (!files.length) return;
+    if (files.length + items.length > maxPhotos) {
+      notice(message, `Bis zu ${maxPhotos} Fotos pro Los sind möglich.`, true);
+      return;
+    }
+    field.disabled = true;
+    save.disabled = true;
+    notice(message, 'Fotos werden vorbereitet …');
+    try {
+      const prepared = [];
+      for (const file of files) {
+        const url = await preparePhoto(file);
+        prepared.push({ url, data: url, name: file.name });
+      }
+      items.push(...prepared);
+      render();
+      message.hidden = true;
+    } catch (error) {
+      notice(message, error.message || 'Die Fotos konnten nicht gelesen werden.', true);
+    } finally {
+      field.disabled = false;
+      save.disabled = false;
+    }
+  };
+  return () => ({ previous_gallery: previous, gallery: items.map(item => item.id ?? item.data) });
+}
+function editLot(lot) {
+  const hasBids = lot?.bids.length > 0;
+  showModal(lot ? 'Los bearbeiten' : 'Los anlegen', `
+    <form class="stack-form" id="edit-form">
+      ${inputLabel('Name des Baums', `<input name="title" maxlength="100" required value="${escape(lot?.title)}">`)}
+      ${inputLabel('Beschreibung', `<textarea name="description" rows="3" maxlength="1000">${escape(lot?.description)}</textarea>`)}
+      ${inputLabel('Startpreis in Euro', `<input name="start" inputmode="decimal" required value="${lot ? inputEuro(lot.start) : '10,00'}"
+        ${hasBids ? 'readonly aria-describedby="price-help"' : ''}>`)}
+      ${hasBids ? '<p class="field-help" id="price-help">Der Startpreis ist nach dem ersten Gebot festgelegt.</p>' : ''}
+      ${inputLabel('Fotos hinzufügen',
+        '<input type="file" name="photos" multiple accept="image/jpeg,image/png,image/webp" aria-describedby="photo-help">')}
+      <p class="field-help" id="photo-help">Bis zu 8 Fotos, je 8 MB. Das Hauptbild erscheint zuerst.</p>
+      <p id="photo-message" role="status" hidden></p>
+      <ul class="photo-editor" id="photo-list"></ul>
+      ${formMessage()}
+      <button class="button button--primary form-submit" type="submit">Los speichern</button>
+    </form>`);
+  const form = $('#edit-form');
+  const getGallery = photoEditor(form, lot);
+  bindForm(form, async fields => {
+    const payload = Object.fromEntries(fields);
+    delete payload.photos;
+    Object.assign(payload, getGallery());
+    if (lot) payload.id = lot.id;
+    const result = await api('/api/admin/tree', payload);
+    if (!lot) {
+      filter = 'all';
+      search = '';
+      $('#lot-search').value = '';
+      main.querySelectorAll('[data-filter]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.filter === filter)));
+      selectedId = result.id;
+    }
+    modal.close();
+    toast(lot ? 'Los gespeichert.' : `Los ${displayId(result.id)} angelegt.`);
+  });
+}
+function correctBid(lot, bid) {
+  showModal(`Gebot #${bid.id} korrigieren`, `<p class="modal-description">${escape(lot.title)} · ${escape(bid.name)} · ${euro(bid.amount)}</p>
+    <form class="stack-form" id="correction-form">
+      ${inputLabel('Grund für die Stornierung', '<input name="reason" maxlength="300" required>')}
+      <label class="consent"><input type="checkbox" id="replace-bid"><span>Durch ein neues verbindliches Gebot ersetzen</span></label>
+      <fieldset id="replacement" class="stack-form replacement" hidden disabled>
+        <legend>Ersatzgebot vor Ort</legend>
+        ${inputLabel('Neuer Betrag in Euro', `<input name="amount" inputmode="decimal" value="${inputEuro(bid.amount)}" required>`)}
+        ${inputLabel('Name', `<input name="name" maxlength="100" value="${escape(bid.name)}" required>`)}
+        ${inputLabel('Telefonnummer', `<input name="phone" type="tel" maxlength="40" value="${escape(bid.phone)}" required>`)}
+        ${consentLabel('Die bietende Person hat das korrigierte Gebot verbindlich bestätigt.')}
+      </fieldset>
+      ${formMessage()}
+      <button class="button button--danger form-submit" type="submit">Korrektur speichern</button>
+    </form>`);
+  const toggle = $('#replace-bid');
+  const replacement = $('#replacement');
+  toggle.onchange = () => {
+    replacement.hidden = !toggle.checked;
+    replacement.disabled = !toggle.checked;
+  };
+  const id = requestId();
+  bindForm($('#correction-form'), async fields => {
+    const { reason, name, phone, amount, consent } = Object.fromEntries(fields);
+    const payload = { reason };
+    if (toggle.checked) payload.replacement = { name, phone, amount, consent: Boolean(consent), request_id: id };
+    await api('/api/admin/void/' + bid.id, payload);
+    modal.close();
+    toast(toggle.checked ? 'Gebot korrigiert.' : 'Gebot storniert.');
+  });
+}
+function showQr(lot) {
+  const id = lot?.id ?? 0;
+  const url = (data.public_url || location.origin) + (lot ? `/baum/${id}` : '/');
+  showModal(lot ? `QR-Code · Los ${displayId(id)}` : 'Katalog-QR',
+    `<div class="qr-print"><p>${escape(lot ? lot.title : 'Weihnachtsbaumauktion')}</p>
+    <img class="qr" src="/qr/${id}" alt="QR-Code zum ${lot ? 'Los' : 'Katalog'}">
+    <p class="qr-url">${escape(url)}</p></div>
+    <div class="form-actions"><a class="button button--secondary" href="${lot ? '/baum/' + id : '/'}">Ansehen</a>
+    <button class="button button--primary" type="button" id="print-qr">Drucken / PDF</button></div>`);
+  modal.classList.add('printing');
+  $('#print-qr').onclick = () => window.print();
+}
+function showAudit() {
+  showModal('Aktionsprotokoll', data.audit.length
+    ? `<ul class="audit">${data.audit.map(entry => `<li><strong>${escape(entry.action)}</strong>
+      <span>${dateTime.format(new Date(entry.created))}${entry.tree ? ' · Los ' + displayId(entry.tree) : ''}</span>
+      ${entry.detail ? `<p>${escape(entry.detail)}</p>` : ''}</li>`).join('')}</ul>`
+    : '<p class="modal-description">Es sind noch keine Aktionen erfasst.</p>');
+}
+
+function adminAction(button) {
+  const id = Number(button.dataset.id);
+  const lot = data.trees.find(item => item.id === id);
+  switch (button.dataset.action) {
+    case 'select':
+      selectedId = id;
+      mobileDetail = true;
+      renderAdminLots();
+      if (getComputedStyle($('.desk-back')).display !== 'none') {
+        $('.desk-back').focus({ preventScroll: true });
+        $('#desk').scrollIntoView({ block: 'start' });
+      }
+      break;
+    case 'back':
+      mobileDetail = false;
+      renderAdminLots();
+      $('#admin-list').querySelector(`[data-id="${selectedId}"]`)?.focus({ preventScroll: true });
+      break;
+    case 'new':
+    case 'edit':
+      editLot(lot);
+      break;
+    case 'qr':
+      showQr(lot);
+      break;
+    case 'audit':
+      showAudit();
+      break;
+    case 'manual':
+      showBid(lot, true);
+      break;
+    case 'void': {
+      const current = data.trees.find(item => item.id === Number(button.dataset.lot));
+      const bid = current.bids.find(item => item.id === id);
+      correctBid(current, bid);
+      break;
+    }
+    case 'pause': {
+      const paused = !data.paused;
+      confirmAction(paused ? 'Online-Gebote pausieren?' : 'Online-Gebote freigeben?',
+        paused ? 'Gebote vor Ort können weiter erfasst werden.' : 'Gäste können wieder mit dem Handy bieten.',
+        paused ? 'Pausieren' : 'Freigeben', '/api/admin/pause', { paused },
+        paused ? 'Online-Gebote pausiert.' : 'Online-Gebote freigegeben.');
+      break;
+    }
+    case 'close': {
+      const winner = lot.winner;
+      confirmAction(winner ? 'Zuschlag erteilen?' : 'Los ohne Gebot beenden?',
+        winner ? `${winner.name} erhält den Zuschlag für ${lot.title} über ${euro(winner.amount)}.` : lot.title,
+        winner ? 'Zuschlag erteilen' : 'Los beenden', '/api/admin/status/' + id,
+        { action: 'closed', expected_winner: winner?.id ?? null }, winner ? 'Zuschlag erteilt.' : 'Los beendet.');
+      break;
+    }
+    case 'open':
+      confirmAction('Los wieder öffnen?', 'Kläre einen bereits erteilten Zuschlag, bevor du das Los erneut öffnest.',
+        'Wieder öffnen', '/api/admin/status/' + id, { action: 'open' }, 'Los wieder geöffnet.');
+      break;
+    default:
+      break;
+  }
+}
+main.addEventListener('click', event => {
+  const button = event.target.closest('[data-action]');
+  if (!button || !data) return;
+  if (button.dataset.action === 'filter') {
+    filter = button.dataset.filter;
+    main.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    if (isAdmin) renderAdminLots();
+    else renderCatalogLots();
+    return;
+  }
+  if (isAdmin) adminAction(button);
+  else if (button.dataset.action === 'bid') {
+    const lot = data.trees.find(item => item.id === lotId);
+    if (lot?.status === 'open' && !lot.paused) showBid(lot);
+  }
+});
+main.addEventListener('input', event => {
+  if (event.target.id !== 'lot-search') return;
+  search = event.target.value;
+  renderAdminLots();
+});
+
+$('#privacy').onclick = () => {
+  const details = publicData;
+  if (!details) return;
+  showModal('Datenschutz & Teilnahme', `<div class="privacy-copy">
+    <p>Verantwortlich: ${escape(details.organizer)}<br>Kontakt: ${escape(details.contact)}</p>
+    <p>Wir verarbeiten Namen, Telefonnummer, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger sind die Auktionsleitung und ggf. Hosting-Dienstleister. Daten werden nach Abwicklung gelöscht, soweit keine Aufbewahrungspflichten entgegenstehen.</p>
+    <p>Betroffene können Auskunft, Berichtigung, Löschung, Einschränkung und ggf. Datenübertragbarkeit verlangen und sich bei einer Datenschutzaufsicht beschweren. Soweit die Verarbeitung auf berechtigtem Interesse beruht, besteht ein Widerspruchsrecht.</p>
+    <p>${escape(details.terms)} Der Zuschlag wird von der Leitung erteilt. Die Mindeststeigerung beträgt 1 €. Bezahlt wird vor Ort. Fehlerhafte Gebote können nachvollziehbar storniert werden.</p>
+    </div>`);
+};
+dismiss.onclick = () => { if (!saving) modal.close(); };
+modal.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+modal.addEventListener('close', () => {
+  bidLot = undefined;
+  modal.classList.remove('printing');
+  if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  refresh();
+});
+
+function connectionStatus(connected) {
+  if (online === connected) return;
+  online = connected;
+  live.dataset.status = connected ? 'connected' : 'offline';
+  live.textContent = connected ? 'Live verbunden' : 'Verbindung unterbrochen';
+}
+async function loadView() {
+  try {
+    let next;
+    if (isAdmin) {
+      if (!publicData) publicData = await api('/api/trees');
+      next = await api('/api/admin');
+    } else {
+      next = await api('/api/trees');
+      publicData = next;
+    }
+    $('#privacy').disabled = false;
+    const nextSignature = JSON.stringify(next);
+    if (nextSignature !== signature) {
+      data = next;
+      signature = nextSignature;
+      if (isAdmin) renderAdmin();
+      else if (lotId) renderDetail();
+      else renderCatalog();
+    }
+    updateBidDialog();
+    connectionStatus(true);
+  } catch {
+    connectionStatus(false);
+    if (!data) {
+      setView('error', `<div class="missing"><h1>Verbindung fehlgeschlagen</h1>
+        <p class="muted">Die Auktion versucht es gleich erneut.</p></div>`);
+    }
+  }
+}
+function refresh() {
+  if (reading) return reading;
+  clearTimeout(retryTimer);
+  reading = loadView().finally(() => {
+    reading = undefined;
+    retryTimer = setTimeout(refresh, 2000);
+  });
+  return reading;
+}
+refresh();
