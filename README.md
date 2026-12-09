@@ -70,7 +70,7 @@ Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar 
 
 ## Ablauf am Veranstaltungstag
 
-- Unter `/admin` legt „Demo-Los anlegen“ einmalig eine ausgefüllte Nordmanntanne mit drei Fotos und 30 € Beispiel-Startpreis an. Mit „Demo ansehen“ oder dem Los-QR lässt sich die Galerie vorführen. Das Demo-Los wird getrennt von den fünf Auktionslosen angezeigt und nimmt keine Gebote an.
+- Unter `/admin` legt „Demo-Los anlegen“ eine ausgefüllte Nordmanntanne mit drei Fotos und 30 € Beispiel-Startpreis an. Mit „Demo ansehen“ oder dem Los-QR lässt sich die Galerie vorführen. Über „Als Live-Los veröffentlichen“ wird daraus ein reguläres Los im Katalog. Prüfe vorher Angaben, Fotos und Startpreis. Der vorhandene Link und der QR-Code bleiben gültig. Online-Gebote sind möglich, sobald sie für die Auktion freigegeben sind.
 - Unter `/admin` über „Los anlegen“ Name, Beschreibung und Startpreis erfassen. Pro Los sind bis zu acht Fotos möglich. JPG, PNG und WebP bis 8 MB werden auf maximal 1600 Pixel verkleinert und als JPEG ohne EXIF gespeichert. Das ausgewählte Hauptbild erscheint im Katalog und zuerst in der Losgalerie.
 - Die Losliste lässt sich nach Losnummer oder Name durchsuchen und nach Status filtern. Ein gewähltes Los zeigt den Preis, das führende Gebot, Kontaktdaten und die Historie. Katalog-QR und Los-QR-Codes lassen sich über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
 - Gäste öffnen den Katalog oder ein Los, sehen Startpreis/Höchstgebot und bieten mit Namen, Telefonnummer und verbindlicher Bestätigung. Sie erhalten eine Gebotsnummer. Die Leitung sieht Kontaktdaten; öffentlich erscheinen ausschließlich Losdaten und Beträge.

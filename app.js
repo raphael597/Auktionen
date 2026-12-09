@@ -420,7 +420,8 @@ function renderAdminLot(lot) {
         : `<span class="muted">${demo ? 'Zur Vorführung' : 'Noch kein Gebot'}</span>`}</div>
     </div>
     <div class="desk-actions">
-      ${demo ? `<a class="button button--primary" href="/baum/${lot.id}">Demo ansehen ${icon('arrow')}</a>`
+      ${demo ? `<button class="button button--primary" type="button" data-action="publish" data-id="${lot.id}">Als Live-Los veröffentlichen</button>
+          <a class="button button--secondary" href="/baum/${lot.id}">Demo ansehen ${icon('arrow')}</a>`
         : closed ? `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`
         : `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>
           <button class="button button--secondary" type="button" data-action="close" data-id="${lot.id}">${lot.winner ? 'Zuschlag erteilen' : 'Los beenden'}</button>`}
@@ -786,6 +787,13 @@ function adminAction(button) {
     case 'demo':
       addDemo(button);
       break;
+    case 'publish': {
+      const online = data.paused ? 'Online-Gebote bleiben pausiert, bis du sie freigibst.' : 'Gäste können sofort bieten.';
+      confirmAction('Als Live-Los veröffentlichen?',
+        `„${lot.title}“ erscheint mit ${euro(lot.start)} Startpreis im öffentlichen Katalog. Prüfe Beschreibung und Fotos vor der Freigabe. ${online}`,
+        'Live veröffentlichen', '/api/admin/status/' + id, { action: 'publish' }, 'Los veröffentlicht.');
+      break;
+    }
     case 'qr':
       showQr(lot);
       break;
