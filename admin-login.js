@@ -29,7 +29,8 @@ form.addEventListener('submit', async event => {
     });
     if (response.ok) {
       password.value = '';
-      location.replace('/admin');
+      const presentation = new URLSearchParams(location.search).get('weiter') === 'anzeige';
+      location.replace(presentation ? '/anzeige' : '/admin');
       return;
     }
     if (response.status === 401) throw new Error('Das Passwort stimmt nicht.');

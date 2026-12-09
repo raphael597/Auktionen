@@ -9,7 +9,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException, Depends
-from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse, RedirectResponse, StreamingResponse
 from PIL import Image, ImageOps
 import qrcode
 
@@ -122,14 +122,19 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     INSERT OR IGNORE INTO settings VALUES('paused','0');
     CREATE TABLE IF NOT EXISTS limits(client TEXT PRIMARY KEY,minute INTEGER NOT NULL,count INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS staff_sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);''')
+    CREATE TABLE IF NOT EXISTS staff_sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS trashed_lots(tree INTEGER PRIMARY KEY REFERENCES trees(id), removed_at TEXT NOT NULL, batch TEXT);''')
 def utc_now(): return datetime.now(timezone.utc)
 def now(): return utc_now().isoformat(timespec='seconds')
 def audit(c,action,tree=None,detail=''): c.execute('INSERT INTO audit(created,action,tree,detail) VALUES(?,?,?,?)',(now(),action,tree,detail))
 def fail(code,msg): raise HTTPException(code,msg)
-def tree(c,id):
-    t=c.execute('SELECT * FROM trees WHERE id=?',(id,)).fetchone()
-    if not t: fail(404,'Baum nicht gefunden.')
+def tree(c, id, include_trashed=False):
+    t = c.execute(
+        'SELECT trees.*, trash.tree IS NOT NULL AS trashed FROM trees '
+        'LEFT JOIN trashed_lots AS trash ON trash.tree=trees.id WHERE trees.id=?', (id,),
+    ).fetchone()
+    if not t or (t['trashed'] and not include_trashed):
+        fail(404, 'Baum nicht gefunden.')
     return t
 def winner(c,id): return c.execute('SELECT * FROM bids WHERE tree=? AND void=0 ORDER BY amount DESC,id LIMIT 1',(id,)).fetchone()
 def paused(c): return c.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=='1'
@@ -164,7 +169,9 @@ def close_due_auction():
         timing = auction_timing(c)
         if timing['closed_at'] or not deadline_passed(timing, utc_now()):
             return
-        closed = c.execute("UPDATE trees SET status='closed' WHERE status='open'").rowcount
+        closed = c.execute(
+            "UPDATE trees SET status='closed' WHERE status='open' AND id NOT IN (SELECT tree FROM trashed_lots)",
+        ).rowcount
         c.execute("INSERT INTO settings(key,value) VALUES('closed_at',?)", (timing['closes_at'],))
         audit(c, 'Auktion beendet', detail=f'{closed} offene Lose geschlossen')
 
@@ -250,7 +257,10 @@ def rows(c, private=False, include_demo=False, draft_id=None):
     galleries = {}
     for entry in c.execute('SELECT tree,id FROM tree_gallery ORDER BY tree,position,id'):
         galleries.setdefault(entry['tree'], []).append(entry['id'])
-    for t in c.execute('SELECT id,title,description,start,status,photo IS NOT NULL AS photo FROM trees ORDER BY id'):
+    for t in c.execute(
+        'SELECT id,title,description,start,status,photo IS NOT NULL AS photo FROM trees '
+        'WHERE id NOT IN (SELECT tree FROM trashed_lots) ORDER BY id',
+    ):
         if t['status'] == 'demo' and not (private or include_demo):
             continue
         if t['status'] == 'draft' and not private:
@@ -269,7 +279,9 @@ def rows(c, private=False, include_demo=False, draft_id=None):
 def public_page(id:int=0): return HTMLResponse((ROOT/'index.html').read_text())
 
 @app.get('/anzeige')
-def presentation_page():
+def presentation_page(r: Request):
+    if not signed_in(r):
+        return RedirectResponse('/admin?weiter=anzeige', status_code=303)
     return public_page()
 
 @app.get('/admin')
@@ -332,6 +344,23 @@ def public_data(include_demo: bool = False, draft_id: int | None = None):
 async def events():
     return StreamingResponse(auction_events(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
+@app.get('/api/presentation')
+def presentation_data(_=Depends(auth)):
+    close_due_auction()
+    with db() as c:
+        c.execute('BEGIN')
+        # A leading bid with the largest ID was accepted most recently.
+        featured = c.execute("""
+            SELECT t.id FROM trees t
+            JOIN bids b ON b.id = (
+                SELECT id FROM bids WHERE tree=t.id AND void=0 ORDER BY amount DESC,id LIMIT 1
+            )
+            WHERE t.status IN ('open','closed') AND t.id NOT IN (SELECT tree FROM trashed_lots)
+            ORDER BY b.id DESC LIMIT 1
+        """).fetchone()
+        return {'trees': rows(c), 'paused': paused(c), 'featured_lot': featured['id'] if featured else None,
+                **auction_timing(c)}
+
 @app.get('/api/admin')
 def admin_data(role=Depends(auth)):
     close_due_auction()
@@ -343,9 +372,14 @@ def admin_data(role=Depends(auth)):
         if is_admin:
             view['audit'] = [dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')]
             view['prepared_lots'] = prepared_lots(c)
+            view['trash'] = [dict(t) for t in c.execute("""
+                SELECT t.id,t.title,trash.removed_at,trash.batch FROM trashed_lots trash
+                JOIN trees t ON t.id=trash.tree ORDER BY trash.removed_at DESC,t.id DESC
+            """)]
         else:
             view['onsite_contacts'] = [dict(b) for b in c.execute(
-                "SELECT id,name,phone FROM bids WHERE source='analog' AND void=0 ORDER BY id DESC",
+                "SELECT id,name,phone FROM bids WHERE source='analog' AND void=0 "
+                'AND tree NOT IN (SELECT tree FROM trashed_lots) ORDER BY id DESC',
             )]
         return view
 
@@ -382,7 +416,7 @@ def save_deadline(p: dict, _=Depends(require_admin)):
             # A manual close recorded before the shared deadline remains in effect.
             reopened = c.execute("""
                 UPDATE trees SET status='open'
-                WHERE status='closed' AND COALESCE((
+                WHERE status='closed' AND id NOT IN (SELECT tree FROM trashed_lots) AND COALESCE((
                     SELECT action FROM audit
                     WHERE tree=trees.id AND action IN ('Zuschlag/Ende', 'Wieder geöffnet')
                     ORDER BY id DESC LIMIT 1
@@ -408,7 +442,8 @@ def photo(id: int, r: Request):
 def gallery_photo(id: int, photo_id: int, r: Request):
     with db() as c:
         image = c.execute(
-            'SELECT g.image,t.status FROM tree_gallery g JOIN trees t ON t.id=g.tree WHERE g.tree=? AND g.id=?',
+            'SELECT g.image,t.status FROM tree_gallery g JOIN trees t ON t.id=g.tree '
+            'WHERE g.tree=? AND g.id=? AND g.tree NOT IN (SELECT tree FROM trashed_lots)',
             (id, photo_id),
         ).fetchone()
         if not image or (image['status'] == 'draft' and signed_in(r) != 'admin'):
@@ -472,7 +507,8 @@ def create_demo(_=Depends(require_admin)):
     with db(True) as c:
         demo = c.execute("SELECT id FROM trees WHERE status='demo'").fetchone()
         if demo:
-            return {'id': demo['id']}
+            restored = restore_lots(c, [demo['id']])
+            return {'id': demo['id'], 'restored': True} if restored else {'id': demo['id']}
         photos = [
             (ROOT / 'assets' / f'demo-nordmann-{view}.jpg').read_bytes()
             for view in ('gesamt', 'zweige', 'seite')
@@ -517,7 +553,10 @@ def save_tree(p:dict,_=Depends(require_admin)):
 
 def prepared_lots(c):
     row = c.execute("SELECT value FROM settings WHERE key='prepared_lots'").fetchone()
-    return json.loads(row['value']) if row else []
+    if not row:
+        return []
+    trash = {t['tree'] for t in c.execute('SELECT tree FROM trashed_lots')}
+    return [id for id in json.loads(row['value']) if id not in trash]
 
 @app.post('/api/admin/prepare-lots')
 def prepare_lots(_=Depends(require_admin)):
@@ -531,18 +570,69 @@ def prepare_lots(_=Depends(require_admin)):
                 ).lastrowid
                 for number in range(1, PREPARED_LOT_COUNT + 1)
             ]
-            c.execute("INSERT INTO settings(key,value) VALUES('prepared_lots',?)", (json.dumps(ids),))
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('prepared_lots',?)", (json.dumps(ids),))
             audit(c, 'Fünf Lose für Flyer vorbereitet')
         return {'ids': ids}
 
+def trash_lots(c, ids, batch=None):
+    count = 0
+    removed_at = now()
+    for id in ids:
+        if c.execute('INSERT OR IGNORE INTO trashed_lots VALUES(?,?,?)', (id, removed_at, batch)).rowcount:
+            audit(c, 'Los in den Papierkorb verschoben', id)
+            count += 1
+    return count
+
+def restore_lots(c, ids):
+    count = 0
+    timing = auction_timing(c)
+    closed = timing['closed_at'] or deadline_passed(timing, utc_now())
+    for id in ids:
+        if c.execute('DELETE FROM trashed_lots WHERE tree=?', (id,)).rowcount:
+            if closed:
+                c.execute("UPDATE trees SET status='closed' WHERE id=? AND status='open'", (id,))
+            audit(c, 'Los wiederhergestellt', id)
+            count += 1
+    return count
+
+@app.post('/api/admin/tree/{id}/trash')
+def trash_tree(id: int, _=Depends(require_admin)):
+    with db(True) as c:
+        tree(c, id, include_trashed=True)
+        return {'removed': trash_lots(c, [id])}
+
+@app.post('/api/admin/tree/{id}/restore')
+def restore_tree(id: int, _=Depends(require_admin)):
+    with db(True) as c:
+        tree(c, id, include_trashed=True)
+        return {'restored': restore_lots(c, [id])}
+
+@app.post('/api/admin/prepare-lots/trash')
+def trash_preparation(p: dict, _=Depends(require_admin)):
+    with db(True) as c:
+        ids = prepared_lots(c)
+        if not ids:
+            return {'removed': 0}
+        if p.get('ids') != ids:
+            fail(409, 'Die vorbereiteten Lose haben sich geändert. Bitte öffne die Bestätigung erneut.')
+        return {'removed': trash_lots(c, ids, secrets.token_hex(16))}
+
+@app.post('/api/admin/prepare-lots/restore')
+def restore_preparation(p: dict, _=Depends(require_admin)):
+    batch = clean(p.get('batch'), 32)
+    with db(True) as c:
+        ids = [row['tree'] for row in c.execute('SELECT tree FROM trashed_lots WHERE batch=?', (batch,))]
+        return {'restored': restore_lots(c, ids)}
+
 def add_bid(c,id,p,source):
-    t=tree(c,id); name=clean(p.get('name'),100); phone=clean(p.get('phone'),40); a=amount(p.get('amount')); rid=clean(p.get('request_id'),80)
+    t=tree(c,id,include_trashed=True); name=clean(p.get('name'),100); phone=clean(p.get('phone'),40); a=amount(p.get('amount')); rid=clean(p.get('request_id'),80)
     if len(name)<2 or not re.fullmatch(r'[+0-9 ()/.-]{6,40}',phone) or len(re.sub(r'\D','',phone))<6: fail(400,'Bitte gültige Telefonnummer und Namen eingeben.')
     if p.get('consent') is not True: fail(400,'Verbindlichkeit muss bestätigt werden.')
     old=c.execute('SELECT * FROM bids WHERE request_id=?',(rid,)).fetchone()
     if old:
         if (old['tree'],old['name'],old['phone'],old['amount'],old['source'])!=(id,name,phone,a,source): fail(409,'Anfrage-ID bereits verwendet.')
         return {'id':old['id'],'amount':old['amount'],'void':bool(old['void'])}
+    if t['trashed']: fail(404,'Baum nicht gefunden.')
     if t['status']!='open' or (source=='online' and paused(c)): fail(409,'Auktion ist geschlossen oder pausiert.')
     w=winner(c,id); minimum=w['amount']+100 if w else t['start']
     if a<minimum: fail(409,f'Gebot zu niedrig. Mindestgebot: {minimum/100:.2f} €'.replace('.',','))

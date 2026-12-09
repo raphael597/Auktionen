@@ -103,7 +103,10 @@ async function api(url, payload) {
   }
   const response = await fetch(url, options);
   if (!response.ok) {
-    if (isAdmin && response.status === 401) location.replace('/admin');
+    if (response.status === 401) {
+      if (isAdmin) location.replace('/admin');
+      if (isPresentation) location.replace('/admin?weiter=anzeige');
+    }
     let message = `Anfrage fehlgeschlagen (${response.status}).`;
     try {
       const error = await response.json();
@@ -253,7 +256,6 @@ function renderCatalogLots() {
 
 let presentationRoster;
 let featureRoster;
-let featuredLotId;
 let displayedPrices = new Map();
 let highlightedLots = new Set();
 let highlightTimer;
@@ -322,12 +324,11 @@ function renderPresentation() {
       updatePresentationHighlights();
     }, 10000);
   }
-  const featured = raised.at(-1) ?? data.trees.find(lot => lot.id === featuredLotId)
+  const featured = data.trees.find(lot => lot.id === data.featured_lot)
     ?? data.trees.find(lot => lot.status === 'open') ?? data.trees[0];
   const focus = $('#presentation-feature');
   focus.hidden = !featured;
   if (featured) {
-    featuredLotId = featured.id;
     focus.dataset.lot = featured.id;
     const snapshot = JSON.stringify([featured.id, featured.title, featured.photos]);
     if (snapshot !== featureRoster || !focus.childElementCount) {
@@ -517,6 +518,8 @@ function renderAdmin() {
         <button class="button button--secondary" type="button" data-action="qr" data-id="0">${icon('qr')} Katalog-QR</button>
         <a class="button button--secondary" href="/api/admin/export" id="early-export">${icon('download')} Zuschläge CSV</a>
         <button class="button button--secondary" type="button" data-action="audit">Protokoll</button>
+        <button class="button button--secondary" type="button" data-action="trash" id="open-trash">Papierkorb</button>
+        <button class="text-button underlined" type="button" data-action="trash-prepared" id="trash-prepared" hidden>Vorbereitung zurücknehmen</button>
         <a class="button button--secondary" href="/anzeige" target="_blank" rel="noopener">Live-Anzeige</a>
         <button class="text-button underlined" type="button" data-action="logout">Abmelden</button>
       </div>
@@ -559,6 +562,8 @@ function renderAdmin() {
   $('#create-lot').hidden = finished;
   $('#prepare-lots').hidden = Boolean(data.prepared_lots.length);
   $('#show-flyers').hidden = !data.prepared_lots.length;
+  $('#trash-prepared').hidden = !data.prepared_lots.length;
+  $('#open-trash').textContent = data.trash.length ? `Papierkorb (${data.trash.length})` : 'Papierkorb';
   $('#early-export').hidden = finished;
   const bidding = $('#admin-bidding');
   bidding.className = `status status--${finished ? 'closed' : data.paused ? 'paused' : 'open'}`;
@@ -576,6 +581,7 @@ function renderTeam() {
         <div><h1 id="team-title">Vor-Ort-Gebote</h1><p id="team-summary" class="muted" role="status"></p></div>
         <div class="team-actions">
           <button class="button button--primary" type="button" data-action="scan" id="scan-tree">${icon('qr')} QR scannen</button>
+          <a class="button button--secondary" href="/anzeige" target="_blank" rel="noopener">Live-Anzeige</a>
           <button class="text-button underlined" type="button" data-action="logout">Abmelden</button>
         </div>
       </div>
@@ -667,6 +673,7 @@ function renderAdminLot(lot) {
       <div class="lot-actions">
         <button class="button button--secondary" type="button" data-action="edit" data-id="${lot.id}">Bearbeiten</button>
         <button class="button button--secondary" type="button" data-action="qr" data-id="${lot.id}">${icon('qr')} QR-Code</button>
+        <button class="button button--secondary button--delete" type="button" data-action="trash-tree" data-id="${lot.id}">Löschen</button>
       </div>
     </div>
     ${lot.description ? `<p class="desk-description muted">${escape(lot.description)}</p>` : ''}
@@ -1217,16 +1224,67 @@ async function addDemo(button) {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    await api('/api/admin/demo', {});
+    const result = await api('/api/admin/demo', {});
     await reading;
     await refresh();
     $('#view-demo').focus();
-    toast('Demo-Los mit drei Fotos angelegt.');
+    toast(result.restored ? 'Demo-Los wiederhergestellt.' : 'Demo-Los mit drei Fotos angelegt.');
   } catch (error) {
     toast(error.message, true);
   } finally {
     button.disabled = false;
   }
+}
+
+function showTrash() {
+  const singles = data.trash.filter(lot => !lot.batch);
+  const groups = new Map();
+  for (const lot of data.trash) {
+    if (lot.batch) {
+      if (!groups.has(lot.batch)) groups.set(lot.batch, []);
+      groups.get(lot.batch).push(lot);
+    }
+  }
+  const list = lots => `<ul class="trash-list">${lots.map(lot => `
+    <li><div><small>Los ${displayId(lot.id)} · ${dateTime.format(new Date(lot.removed_at))}</small>
+      <strong>${escape(lot.title)}</strong></div>
+      <button class="button button--secondary" type="button" data-restore="${lot.id}"
+        aria-label="Los ${displayId(lot.id)} wiederherstellen">Wiederherstellen</button></li>`).join('')}</ul>`;
+  showModal('Papierkorb', `
+    <p id="trash-message" role="status" hidden></p>
+    <div id="trash-contents">
+      ${singles.length ? list(singles) : ''}
+      ${Array.from(groups, ([batch, lots]) => `<section class="trash-group">
+        <div class="trash-group-title"><h3>Vorbereitete Lose (${lots.length})</h3>
+          <button type="button" class="button button--secondary" data-restore-batch="${escape(batch)}">Gruppe wiederherstellen</button></div>
+        ${list(lots)}</section>`).join('')}
+      ${data.trash.length ? '' : '<p class="modal-description">Der Papierkorb ist leer.</p>'}
+    </div>`);
+  const contents = $('#trash-contents');
+  contents.onclick = async event => {
+    const button = event.target.closest('button');
+    if (!button || contents.dataset.saving) return;
+    contents.dataset.saving = 'true';
+    const batch = button.dataset.restoreBatch;
+    const controls = contents.querySelectorAll('button');
+    controls.forEach(control => { control.disabled = true; });
+    try {
+      const result = await (batch
+        ? api('/api/admin/prepare-lots/restore', { batch })
+        : api('/api/admin/tree/' + button.dataset.restore + '/restore', {}));
+      await reading;
+      await refresh();
+      if (!modal.open || !button.isConnected) return;
+      showTrash();
+      notice($('#trash-message'), result.restored === 1 ? 'Los wiederhergestellt.' : `${result.restored} Lose wiederhergestellt.`);
+      ($('#trash-contents button') ?? dismiss).focus({ preventScroll: true });
+    } catch (error) {
+      if (modal.open && button.isConnected) notice($('#trash-message'), error.message, true);
+    } finally {
+      delete contents.dataset.saving;
+      controls.forEach(control => { control.disabled = false; });
+    }
+  };
 }
 
 async function adminAction(button) {
@@ -1262,6 +1320,19 @@ async function adminAction(button) {
       break;
     case 'flyers':
       showPreparedFlyers();
+      break;
+    case 'trash':
+      showTrash();
+      break;
+    case 'trash-prepared':
+      confirmAction('Vorbereitung zurücknehmen?',
+        `${data.prepared_lots.length} vorbereitete Lose werden in den Papierkorb verschoben. Dort kannst du sie mit Fotos und Geboten wiederherstellen.`,
+        'In den Papierkorb', '/api/admin/prepare-lots/trash', { ids: data.prepared_lots }, 'Vorbereitung zurückgenommen.', true);
+      break;
+    case 'trash-tree':
+      confirmAction('Los löschen?',
+        `„${lot.title}“ wird aus der Auktion entfernt. Im Papierkorb kannst du das Los mit Fotos und Geboten wiederherstellen.`,
+        'In den Papierkorb', '/api/admin/tree/' + id + '/trash', {}, 'Los in den Papierkorb verschoben.', true);
       break;
     case 'publish': {
       const online = data.paused ? 'Online-Gebote bleiben pausiert, bis du sie freigibst.' : 'Gäste können sofort bieten.';
@@ -1368,6 +1439,8 @@ modal.addEventListener('close', () => {
     (replacement ?? $('#lot-search'))?.focus({ preventScroll: true });
   } else if (returnFocus?.dataset.action === 'scan') {
     ($('#desk-detail [data-action="scan"]') ?? $('#scan-tree'))?.focus({ preventScroll: true });
+  } else if (returnFocus?.dataset.action === 'trash-tree') {
+    $('#open-trash')?.focus({ preventScroll: true });
   }
   refresh();
 });
@@ -1384,6 +1457,8 @@ async function loadView() {
     if (isAdmin) {
       if (!publicData) publicData = await api('/api/trees');
       next = await api('/api/admin');
+    } else if (isPresentation) {
+      next = await api('/api/presentation');
     } else {
       next = await api(lotId ? `/api/trees?include_demo=true&draft_id=${lotId}` : '/api/trees');
       publicData = next;

@@ -29,7 +29,11 @@ class AuctionTests(unittest.TestCase):
         self.assertIn('staff-signin', sign_in.text)
         self.assertNotIn('WWW-Authenticate', sign_in.headers)
         self.assertNotIn('staff-signin', self.admin.get('/admin').text)
-        self.assertEqual(self.client.get('/anzeige').status_code, 200)
+        display = self.client.get('/anzeige', follow_redirects=False)
+        self.assertEqual(display.status_code, 303)
+        self.assertEqual(display.headers['location'], '/admin?weiter=anzeige')
+        self.assertEqual(self.admin.get('/anzeige').status_code, 200)
+        self.assertEqual(self.client.get('/api/presentation').status_code, 401)
         self.assertEqual(self.client.get('/api/admin').status_code,401)
         self.assertEqual(self.client.get('/api/admin/export').status_code,401)
         self.assertEqual(self.post('/api/admin/pause',{'paused':True}).status_code,401)
@@ -67,6 +71,8 @@ class AuctionTests(unittest.TestCase):
         team = TestClient(app, base_url='https://auction.example.org')
         session = team.post('/api/admin/login', json={'password': os.environ['TEAM_PASSWORD']}, headers=self.headers)
         self.assertEqual(session.status_code, 200)
+        self.assertEqual(team.get('/anzeige').status_code, 200)
+        self.assertEqual(team.get('/api/presentation').status_code, 200)
         demo_id = self.post('/api/admin/demo', {}, True).json()['id']
         public_bid = {**self.payload('10'), 'name': 'Online Testperson', 'phone': '+49111223344'}
         self.assertEqual(self.post(f'/api/bid/{self.id}', public_bid).status_code, 200)
@@ -87,6 +93,8 @@ class AuctionTests(unittest.TestCase):
         self.assertNotIn('bids', lot)
         self.assertNotIn('winner', lot)
         for path in ('/api/admin/demo', '/api/admin/tree', '/api/admin/prepare-lots', '/api/admin/deadline', '/api/admin/pause',
+                     '/api/admin/prepare-lots/trash', '/api/admin/prepare-lots/restore',
+                     f'/api/admin/tree/{self.id}/trash', f'/api/admin/tree/{self.id}/restore',
                      f'/api/admin/void/{bid.json()["id"]}', f'/api/admin/status/{self.id}'):
             with self.subTest(path=path):
                 self.assertEqual(team.post(path, json={}, headers=self.headers).status_code, 403)
@@ -134,6 +142,72 @@ class AuctionTests(unittest.TestCase):
         self.assertEqual(self.client.get(f'/photo/{lot_id}/{lot["photos"][0]}').status_code, 200)
         self.assertEqual(self.admin.get(qr_path).content, original_qr)
         self.assertEqual(self.post('/api/admin/prepare-lots', {}, True).json()['ids'], ids)
+
+    def test_presentation_follows_the_latest_valid_leading_bid(self):
+        second = self.post('/api/admin/tree', {'title': 'Zweites Testlos', 'start': '10'}, True).json()['id']
+        earlier = self.post(f'/api/bid/{second}', self.payload('70')).json()
+        later = self.post(f'/api/bid/{self.id}', self.payload('20')).json()
+        self.assertLess(earlier['id'], later['id'])
+        screen = self.admin.get('/api/presentation')
+        self.assertEqual(screen.json()['featured_lot'], self.id)
+        self.assertNotIn('Test Bieter', screen.text)
+        self.assertEqual(self.post(f'/api/admin/void/{later["id"]}', {'reason': 'Testkorrektur'}, True).status_code, 200)
+        self.assertEqual(self.admin.get('/api/presentation').json()['featured_lot'], second)
+
+    def test_trashed_tree_is_inactive_and_can_recover_its_photo_and_bid(self):
+        photo_path = f'/photo/{self.id}'
+        post_path = f'/api/bid/{self.id}'
+        image = self.client.get(photo_path).content
+        payload = self.payload('20')
+        received = self.post(post_path, payload).json()
+        base = f'/api/admin/tree/{self.id}'
+        self.assertEqual(self.post(base + '/trash', {}, True).json()['removed'], 1)
+        self.assertEqual(self.post(base + '/trash', {}, True).json()['removed'], 0)
+        self.assertEqual(self.client.get(photo_path).status_code, 404)
+        self.assertEqual(self.admin.get(f'/qr/{self.id}').status_code, 404)
+        self.assertNotIn(self.id, [lot['id'] for lot in self.admin.get('/api/presentation').json()['trees']])
+        self.assertEqual(self.post(post_path, self.payload('21')).status_code, 404)
+        self.assertEqual(self.post(post_path, payload).json(), received)
+        self.assertIn(self.id, [lot['id'] for lot in self.admin.get('/api/admin').json()['trash']])
+        self.assertEqual(self.post(base + '/restore', {}, True).json()['restored'], 1)
+        self.assertEqual(self.client.get(photo_path).content, image)
+        self.assertEqual(self.admin.get('/api/presentation').json()['featured_lot'], self.id)
+        view = self.admin.get('/api/admin').json()
+        lot = next(lot for lot in view['trees'] if lot['id'] == self.id)
+        self.assertEqual(lot['winner']['id'], received['id'])
+        self.assertNotIn(self.id, [lot['id'] for lot in view['trash']])
+
+    def test_restoring_after_the_auction_end_keeps_bidding_closed(self):
+        base = f'/api/admin/tree/{self.id}'
+        self.assertEqual(self.post(base + '/trash', {}, True).status_code, 200)
+        try:
+            with db(True) as c:
+                c.execute("INSERT INTO settings(key,value) VALUES('closed_at','2026-12-09T17:30:00+00:00')")
+            self.assertEqual(self.post(base + '/restore', {}, True).status_code, 200)
+            lot = next(lot for lot in self.admin.get('/api/admin').json()['trees'] if lot['id'] == self.id)
+            self.assertEqual(lot['status'], 'closed')
+            self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload()).status_code, 409)
+        finally:
+            with db(True) as c:
+                c.execute("DELETE FROM settings WHERE key='closed_at'")
+
+    def test_undo_preparation_groups_its_lots_without_affecting_a_new_batch(self):
+        prepare = '/api/admin/prepare-lots'
+        ids = self.post(prepare, {}, True).json()['ids']
+        self.assertEqual(self.post(prepare + '/trash', {'ids': ids}, True).json()['removed'], 5)
+        admin = self.admin.get('/api/admin').json()
+        self.assertEqual(admin['prepared_lots'], [])
+        group = [lot for lot in admin['trash'] if lot['id'] in ids]
+        self.assertEqual(len(group), 5)
+        self.assertEqual(len({lot['batch'] for lot in group}), 1)
+        self.assertIsNotNone(group[0]['batch'])
+        new_ids = self.post(prepare, {}, True).json()['ids']
+        self.assertFalse(set(ids) & set(new_ids))
+        self.assertEqual(self.post(prepare + '/trash', {'ids': ids}, True).status_code, 409)
+        self.assertEqual(self.post(prepare + '/restore', {'batch': group[0]['batch']}, True).json()['restored'], 5)
+        admin = self.admin.get('/api/admin').json()
+        self.assertEqual(admin['prepared_lots'], new_ids)
+        self.assertTrue(set(ids).issubset({lot['id'] for lot in admin['trees']}))
 
     def test_refused_bid_still_counts_towards_the_online_rate_limit(self):
         client = str(uuid.uuid4())

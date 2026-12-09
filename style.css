@@ -116,6 +116,7 @@ main { flex: 1; padding-block: 30px 64px; }
 .button--secondary:hover:not(:disabled) { background: var(--wash); }
 .button--danger { color: var(--paper); background: var(--red); }
 .button--danger:hover:not(:disabled) { background: #7d201a; }
+.button--delete { color: var(--red); }
 .text-button { min-height: 44px; padding: 0; color: inherit; border: 0; background: none; font-size: inherit; text-align: left; }
 .underlined { text-decoration: underline; text-underline-offset: .2em; }
 .underlined:hover { color: var(--ink-2); }
@@ -375,6 +376,16 @@ body:has(dialog[open]) { overflow: hidden; }
 .flyer-code img { width: min(60%, 185px); aspect-ratio: 1; }
 .flyer-code p { font-weight: 700; }
 .flyer-code span { color: #4a6050; font-size: 12px; overflow-wrap: anywhere; }
+.trash-list { display: grid; list-style: none; padding: 0; margin: 0; }
+.trash-list li, .trash-group-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 12px; }
+.trash-list li { padding: 9px 0; border-top: 1px solid var(--line); }
+.trash-list li > div { flex: 1 1 165px; min-width: 0; }
+.trash-list small, .trash-list strong { display: block; overflow-wrap: anywhere; }
+.trash-list small { color: var(--ink-2); }
+.trash-list .button, .trash-group-title .button { min-height: 44px; padding: 7px 10px; font-size: 13px; }
+.trash-group { margin-top: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); }
+.trash-group-title { margin-bottom: 6px; }
+.trash-group-title h3 { font-size: 17px; }
 
 .team .shell { max-width: 1100px; }
 .team-board { padding-top: clamp(4px, 2.4vw, 22px); }
