@@ -86,12 +86,20 @@ main { flex: 1; padding-block: 30px 64px; }
 .loading, .missing { padding-block: 64px; }
 .missing p, .missing a { margin-top: 16px; }
 .site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  column-gap: 16px;
   padding-block: 12px 20px;
   color: var(--ink-2);
   font-size: 13px;
 }
-.site-footer::before { content: ''; display: block; height: 1px; background: var(--line); margin-bottom: 10px; }
+.site-footer::before { content: ''; flex-basis: 100%; height: 1px; background: var(--line); margin-bottom: 10px; }
 .site-footer button:hover { color: var(--ink); text-decoration: underline; }
+.site-credit { font-size: .75rem; }
+.site-credit a { display: inline-flex; align-items: center; min-height: 28px; font-weight: 600; text-decoration: underline; text-underline-offset: .15em; }
+.admin .site-credit { display: none; }
 
 .button, .text-button, .icon-button, .filter, .back-link {
   display: inline-flex;
