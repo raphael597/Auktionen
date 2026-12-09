@@ -123,7 +123,14 @@ with db() as c:
     INSERT OR IGNORE INTO settings VALUES('paused','0');
     CREATE TABLE IF NOT EXISTS limits(client TEXT PRIMARY KEY,minute INTEGER NOT NULL,count INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS staff_sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS trashed_lots(tree INTEGER PRIMARY KEY REFERENCES trees(id), removed_at TEXT NOT NULL, batch TEXT);''')
+    CREATE TABLE IF NOT EXISTS trashed_lots(tree INTEGER PRIMARY KEY REFERENCES trees(id), removed_at TEXT NOT NULL, batch TEXT);
+    CREATE VIEW IF NOT EXISTS numbered_lots AS
+        SELECT id,title,description,start,status,photo IS NOT NULL AS photo,
+               ROW_NUMBER() OVER (ORDER BY id) AS lot_number
+        FROM trees;
+    INSERT OR IGNORE INTO settings(key,value) SELECT 'last_tree_id',COALESCE(MAX(id),0) FROM trees;
+    UPDATE settings SET value=MAX(CAST(value AS INTEGER),(SELECT COALESCE(MAX(id),0) FROM trees))
+    WHERE key='last_tree_id';''')
 def utc_now(): return datetime.now(timezone.utc)
 def now(): return utc_now().isoformat(timespec='seconds')
 def audit(c,action,tree=None,detail=''): c.execute('INSERT INTO audit(created,action,tree,detail) VALUES(?,?,?,?)',(now(),action,tree,detail))
@@ -136,6 +143,17 @@ def tree(c, id, include_trashed=False):
     if not t or (t['trashed'] and not include_trashed):
         fail(404, 'Baum nicht gefunden.')
     return t
+
+def insert_tree(c, title, description, start, photo=None, status='open'):
+    # QR links use the persistent identifier even when a visible lot number is reused.
+    c.execute("UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE key='last_tree_id'")
+    id = int(c.execute("SELECT value FROM settings WHERE key='last_tree_id'").fetchone()['value'])
+    c.execute(
+        'INSERT INTO trees(id,title,description,start,photo,status) VALUES(?,?,?,?,?,?)',
+        (id, title, description, start, photo, status),
+    )
+    return id
+
 def winner(c,id): return c.execute('SELECT * FROM bids WHERE tree=? AND void=0 ORDER BY amount DESC,id LIMIT 1',(id,)).fetchone()
 def paused(c): return c.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=='1'
 def amount(v):
@@ -258,14 +276,14 @@ def rows(c, private=False, include_demo=False, draft_id=None):
     for entry in c.execute('SELECT tree,id FROM tree_gallery ORDER BY tree,position,id'):
         galleries.setdefault(entry['tree'], []).append(entry['id'])
     for t in c.execute(
-        'SELECT id,title,description,start,status,photo IS NOT NULL AS photo FROM trees '
+        'SELECT * FROM numbered_lots '
         'WHERE id NOT IN (SELECT tree FROM trashed_lots) ORDER BY id',
     ):
         if t['status'] == 'demo' and not (private or include_demo):
             continue
         if t['status'] == 'draft' and not private:
             if t['id'] == draft_id:
-                result.append({'id': t['id'], 'title': t['title'], 'status': 'draft'})
+                result.append({'id': t['id'], 'lot_number': t['lot_number'], 'title': t['title'], 'status': 'draft'})
             continue
         photos = galleries.get(t['id'], [0] if t['photo'] else [])
         x=dict(t); w=winner(c,t['id']); x.update(highest=w['amount'] if w else None,minimum=w['amount']+100 if w else t['start'],paused=p,photo=bool(photos),photos=photos)
@@ -370,11 +388,14 @@ def admin_data(role=Depends(auth)):
         view = {'role': role, 'trees': rows(c, private=is_admin), 'paused': paused(c), 'public_url': PUBLIC,
                 'public_origins': sorted(filter(None, PUBLIC_ORIGINS)), **auction_timing(c)}
         if is_admin:
-            view['audit'] = [dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')]
+            view['audit'] = [dict(a) for a in c.execute("""
+                SELECT a.*,t.lot_number FROM audit a LEFT JOIN numbered_lots t ON t.id=a.tree
+                ORDER BY a.id DESC LIMIT 100
+            """)]
             view['prepared_lots'] = prepared_lots(c)
             view['trash'] = [dict(t) for t in c.execute("""
-                SELECT t.id,t.title,trash.removed_at,trash.batch FROM trashed_lots trash
-                JOIN trees t ON t.id=trash.tree ORDER BY trash.removed_at DESC,t.id DESC
+                SELECT t.id,t.lot_number,t.title,trash.removed_at,trash.batch FROM trashed_lots trash
+                JOIN numbered_lots t ON t.id=trash.tree ORDER BY trash.removed_at DESC,t.id DESC
             """)]
         else:
             view['onsite_contacts'] = [dict(b) for b in c.execute(
@@ -513,16 +534,13 @@ def create_demo(_=Depends(require_admin)):
             (ROOT / 'assets' / f'demo-nordmann-{view}.jpg').read_bytes()
             for view in ('gesamt', 'zweige', 'seite')
         ]
-        id = c.execute(
-            "INSERT INTO trees(title,description,start,status) VALUES(?,?,?,'demo')",
-            (
-                'Nordmanntanne am Waldrand',
-                'Etwa 1,80 m hoch und 1,10 m breit. Diese dicht gewachsene Nordmanntanne hat weiche, dunkelgrüne '
-                'Nadeln und eine gerade Spitze. Die Galeriebilder zeigen den Baum im Ganzen, seine Zweige aus der '
-                'Nähe und eine Seitenansicht. Die Fotos und Angaben sind für diese Demo erstellt.',
-                3000,
-            ),
-        ).lastrowid
+        id = insert_tree(
+            c, 'Nordmanntanne am Waldrand',
+            'Etwa 1,80 m hoch und 1,10 m breit. Diese dicht gewachsene Nordmanntanne hat weiche, dunkelgrüne '
+            'Nadeln und eine gerade Spitze. Die Galeriebilder zeigen den Baum im Ganzen, seine Zweige aus der '
+            'Nähe und eine Seitenansicht. Die Fotos und Angaben sind für diese Demo erstellt.',
+            3000, status='demo',
+        )
         save_gallery(c, id, None, [], photos)
         audit(c, 'Demo-Los angelegt', id)
         return {'id': id}
@@ -546,30 +564,30 @@ def save_tree(p:dict,_=Depends(require_admin)):
             c.execute('UPDATE trees SET title=?,description=?,start=?,photo=COALESCE(?,photo) WHERE id=?',(title,description,start,photo,id)); audit(c,'Baum bearbeitet',id)
         else:
             require_running(auction_timing(c), utc_now())
-            id=c.execute('INSERT INTO trees(title,description,start,photo) VALUES(?,?,?,?)',(title,description,start,photo)).lastrowid; audit(c,'Baum angelegt',id)
+            id = insert_tree(c, title, description, start, photo)
+            audit(c, 'Baum angelegt', id)
         if gallery is not None:
             save_gallery(c,id,legacy_photo,*gallery)
-    return {'id':id}
+        number = c.execute('SELECT lot_number FROM numbered_lots WHERE id=?', (id,)).fetchone()['lot_number']
+        return {'id': id, 'lot_number': number}
 
-def prepared_lots(c):
+def prepared_lots(c, include_trashed=False):
     row = c.execute("SELECT value FROM settings WHERE key='prepared_lots'").fetchone()
     if not row:
         return []
+    ids = json.loads(row['value'])
+    if include_trashed:
+        return ids
     trash = {t['tree'] for t in c.execute('SELECT tree FROM trashed_lots')}
-    return [id for id in json.loads(row['value']) if id not in trash]
+    return [id for id in ids if id not in trash]
 
 @app.post('/api/admin/prepare-lots')
 def prepare_lots(_=Depends(require_admin)):
     with db(True) as c:
         ids = prepared_lots(c)
         if not ids:
-            ids = [
-                c.execute(
-                    "INSERT INTO trees(title,description,start,status) VALUES(?,'',1000,'draft')",
-                    (f'Weihnachtsbaum {number}',),
-                ).lastrowid
-                for number in range(1, PREPARED_LOT_COUNT + 1)
-            ]
+            ids = [insert_tree(c, f'Weihnachtsbaum {number}', '', 1000, status='draft')
+                   for number in range(1, PREPARED_LOT_COUNT + 1)]
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('prepared_lots',?)", (json.dumps(ids),))
             audit(c, 'Fünf Lose für Flyer vorbereitet')
         return {'ids': ids}
@@ -623,6 +641,31 @@ def restore_preparation(p: dict, _=Depends(require_admin)):
     with db(True) as c:
         ids = [row['tree'] for row in c.execute('SELECT tree FROM trashed_lots WHERE batch=?', (batch,))]
         return {'restored': restore_lots(c, ids)}
+
+@app.post('/api/admin/trash/purge')
+def purge_trash(p: dict, _=Depends(require_admin)):
+    ids = p.get('ids')
+    if not isinstance(ids, list) or not ids or any(type(id) is not int or not 1 <= id < 2**63 for id in ids):
+        fail(400, 'Bitte wähle Lose aus dem Papierkorb.')
+    with db(True) as c:
+        deleted = set()
+        for id in set(ids):
+            if not c.execute('DELETE FROM trashed_lots WHERE tree=?', (id,)).rowcount:
+                if c.execute('SELECT 1 FROM trees WHERE id=?', (id,)).fetchone():
+                    fail(409, 'Ein bestätigtes Los ist wieder aktiv. Bitte öffne den Papierkorb erneut.')
+                continue
+            c.execute('DELETE FROM tree_gallery WHERE tree=?', (id,))
+            c.execute('DELETE FROM bids WHERE tree=?', (id,))
+            c.execute('DELETE FROM audit WHERE tree=?', (id,))
+            c.execute('DELETE FROM trees WHERE id=?', (id,))
+            deleted.add(id)
+        if deleted:
+            prepared = prepared_lots(c, include_trashed=True)
+            remaining = [id for id in prepared if id not in deleted]
+            if remaining != prepared:
+                c.execute("UPDATE settings SET value=? WHERE key='prepared_lots'", (json.dumps(remaining),))
+            audit(c, 'Papierkorb endgültig gelöscht', detail=f'{len(deleted)} Lose')
+        return {'deleted': len(deleted)}
 
 def add_bid(c,id,p,source):
     t=tree(c,id,include_trashed=True); name=clean(p.get('name'),100); phone=clean(p.get('phone'),40); a=amount(p.get('amount')); rid=clean(p.get('request_id'),80)
@@ -737,5 +780,5 @@ def export(_=Depends(require_admin)):
         c.execute('BEGIN')
         for t in rows(c,True):
             b=t['winner'];
-            if t['status']=='closed' and b: w.writerow([t['id'],safe(t['title']),t['status'],safe(b['name']),safe(b['phone']),f"{b['amount']/100:.2f}".replace('.',','),b['source'],b['created']])
+            if t['status']=='closed' and b: w.writerow([t['lot_number'],safe(t['title']),t['status'],safe(b['name']),safe(b['phone']),f"{b['amount']/100:.2f}".replace('.',','),b['source'],b['created']])
     return Response('\ufeff'+s.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="zuschlaege.csv"'})

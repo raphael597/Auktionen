@@ -93,7 +93,7 @@ class AuctionTests(unittest.TestCase):
         self.assertNotIn('bids', lot)
         self.assertNotIn('winner', lot)
         for path in ('/api/admin/demo', '/api/admin/tree', '/api/admin/prepare-lots', '/api/admin/deadline', '/api/admin/pause',
-                     '/api/admin/prepare-lots/trash', '/api/admin/prepare-lots/restore',
+                     '/api/admin/prepare-lots/trash', '/api/admin/prepare-lots/restore', '/api/admin/trash/purge',
                      f'/api/admin/tree/{self.id}/trash', f'/api/admin/tree/{self.id}/restore',
                      f'/api/admin/void/{bid.json()["id"]}', f'/api/admin/status/{self.id}'):
             with self.subTest(path=path):
@@ -125,7 +125,9 @@ class AuctionTests(unittest.TestCase):
         self.assertTrue(original_qr.startswith(b'\x89PNG'))
         self.assertNotIn(lot_id, [lot['id'] for lot in self.client.get('/api/trees').json()['trees']])
         initial = next(lot for lot in self.client.get(draft_api).json()['trees'] if lot['id'] == lot_id)
-        self.assertEqual(initial, {'id': lot_id, 'title': 'Weihnachtsbaum 1', 'status': 'draft'})
+        prepared_lot = next(lot for lot in self.admin.get('/api/admin').json()['trees'] if lot['id'] == lot_id)
+        self.assertEqual(initial, {'id': lot_id, 'lot_number': prepared_lot['lot_number'],
+                                   'title': 'Weihnachtsbaum 1', 'status': 'draft'})
         self.assertEqual(self.post(f'/api/bid/{lot_id}', self.payload('30')).status_code, 409)
 
         image = io.BytesIO()
@@ -176,6 +178,51 @@ class AuctionTests(unittest.TestCase):
         lot = next(lot for lot in view['trees'] if lot['id'] == self.id)
         self.assertEqual(lot['winner']['id'], received['id'])
         self.assertNotIn(self.id, [lot['id'] for lot in view['trash']])
+
+    def test_permanent_deletion_removes_data_and_reuses_numbers_without_reusing_qr_ids(self):
+        image = io.BytesIO()
+        Image.new('RGB', (32, 32), 'green').save(image, 'PNG')
+        photo = 'data:image/png;base64,' + base64.b64encode(image.getvalue()).decode()
+        edited = self.post('/api/admin/tree', {'id': self.id, 'title': 'Testbaum', 'start': '10',
+                                               'gallery': [photo], 'previous_gallery': [0]}, True)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload('20')).status_code, 200)
+        other = self.post('/api/admin/tree', {'title': 'Verbleibender Baum', 'start': '10'}, True).json()
+        surviving_qr = self.admin.get(f'/qr/{other["id"]}').content
+        self.assertEqual(self.post(f'/api/admin/tree/{self.id}/trash', {}, True).status_code, 200)
+        before = next(t for t in self.client.get('/api/trees').json()['trees'] if t['id'] == other['id'])
+        self.assertEqual(before['lot_number'], other['lot_number'])
+        purge = '/api/admin/trash/purge'
+        self.assertEqual(self.post(purge, {'ids': [self.id, other['id']]}, True).status_code, 409)
+        self.assertIn(self.id, [lot['id'] for lot in self.admin.get('/api/admin').json()['trash']])
+        self.assertEqual(self.post(purge, {'ids': [self.id]}, True).json(), {'deleted': 1})
+        with db() as c:
+            for table, field in (('trees', 'id'), ('trashed_lots', 'tree'), ('bids', 'tree'),
+                                 ('tree_gallery', 'tree'), ('audit', 'tree')):
+                self.assertIsNone(c.execute(f'SELECT 1 FROM {table} WHERE {field}=?', (self.id,)).fetchone())
+        self.assertEqual(self.post(f'/api/admin/tree/{self.id}/restore', {}, True).status_code, 404)
+        after = next(t for t in self.client.get('/api/trees').json()['trees'] if t['id'] == other['id'])
+        self.assertEqual(after['lot_number'], other['lot_number'] - 1)
+        self.assertEqual(self.admin.get(f'/qr/{other["id"]}').content, surviving_qr)
+
+        self.assertEqual(self.post(f'/api/admin/tree/{other["id"]}/trash', {}, True).status_code, 200)
+        self.assertEqual(self.post(purge, {'ids': [other['id']]}, True).json(), {'deleted': 1})
+        created = self.post('/api/admin/tree', {'title': 'Ersatzbaum', 'start': '10'}, True).json()
+        self.assertGreater(created['id'], other['id'])
+        self.assertEqual(created['lot_number'], after['lot_number'])
+        self.assertEqual(self.admin.get(f'/qr/{other["id"]}').status_code, 404)
+        self.assertEqual(self.post(purge, {'ids': [other['id']]}, True).json(), {'deleted': 0})
+
+    def test_purging_prepared_lots_clears_the_group_and_keeps_old_qr_ids_retired(self):
+        prepare = '/api/admin/prepare-lots'
+        ids = self.post(prepare, {}, True).json()['ids']
+        self.assertEqual(self.post(prepare + '/trash', {'ids': ids}, True).json()['removed'], 5)
+        self.assertEqual(self.post('/api/admin/trash/purge', {'ids': ids}, True).json()['deleted'], 5)
+        self.assertEqual(self.admin.get('/api/admin').json()['prepared_lots'], [])
+        self.assertEqual(self.admin.get(f'/qr/{ids[0]}').status_code, 404)
+        new_ids = self.post(prepare, {}, True).json()['ids']
+        self.assertEqual(len(new_ids), 5)
+        self.assertGreater(min(new_ids), max(ids))
 
     def test_restoring_after_the_auction_end_keeps_bidding_closed(self):
         base = f'/api/admin/tree/{self.id}'

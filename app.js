@@ -136,8 +136,8 @@ function priceLabel(lot) {
 function price(lot) {
   return euro(lot.highest ?? lot.start);
 }
-function displayId(id) {
-  return String(id).padStart(2, '0');
+function displayNumber(number) {
+  return String(number).padStart(2, '0');
 }
 function photoUrl(lotId, photo = 0) {
   return photo ? `/photo/${lotId}/${photo}` : `/photo/${lotId}`;
@@ -180,7 +180,7 @@ function showEmpty(title, description, action = '') {
 function visibleLots() {
   const query = search.trim().toLocaleLowerCase('de');
   return data.trees.filter(lot => {
-    const title = `${lot.title} Los ${lot.id} ${displayId(lot.id)}`.toLocaleLowerCase('de');
+    const title = `${lot.title} Los ${lot.lot_number} ${displayNumber(lot.lot_number)}`.toLocaleLowerCase('de');
     return title.includes(query);
   });
 }
@@ -242,7 +242,7 @@ function renderCatalogLots() {
     <a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}">
       <div class="lot-media">${lotImage(lot)}</div>
       <div class="lot-body">
-        <div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span>${badge(lot)}</div>
+        <div class="lot-meta"><span class="lot-number">Los ${displayNumber(lot.lot_number)}</span>${badge(lot)}</div>
         <h3>${escape(lot.title)}</h3>
         <p class="lot-desc">${escape(lot.description)}</p>
         <div class="lot-footer">
@@ -300,13 +300,13 @@ function renderPresentation() {
       </div>
     </section>`);
   const grid = $('#presentation-lots');
-  const roster = JSON.stringify(data.trees.map(lot => [lot.id, lot.title, lot.photos]));
+  const roster = JSON.stringify(data.trees.map(lot => [lot.id, lot.lot_number, lot.title, lot.photos]));
   if (roster !== presentationRoster || (!grid.childElementCount && data.trees.length)) {
     presentationRoster = roster;
     grid.innerHTML = data.trees.map(lot => `
       <article class="presentation-lot" data-lot="${lot.id}">
         <div class="presentation-thumb">${lotImage(lot, true)}</div>
-        <div class="presentation-name"><span>Los ${displayId(lot.id)}</span><h3>${escape(lot.title)}</h3></div>
+        <div class="presentation-name"><span>Los ${displayNumber(lot.lot_number)}</span><h3>${escape(lot.title)}</h3></div>
         <div class="presentation-price"><span></span><strong></strong></div>
         <span class="presentation-new presentation-new--row" role="img" aria-label="Neues Höchstgebot" hidden></span>
       </article>`).join('') || '<p class="presentation-empty">Noch keine Lose eingestellt.</p>';
@@ -330,13 +330,13 @@ function renderPresentation() {
   focus.hidden = !featured;
   if (featured) {
     focus.dataset.lot = featured.id;
-    const snapshot = JSON.stringify([featured.id, featured.title, featured.photos]);
+    const snapshot = JSON.stringify([featured.id, featured.lot_number, featured.title, featured.photos]);
     if (snapshot !== featureRoster || !focus.childElementCount) {
       featureRoster = snapshot;
       focus.innerHTML = `
         <div aria-hidden="true" class="presentation-feature-media">${lotImage(featured, true)}</div>
         <div class="presentation-feature-content">
-          <div class="presentation-feature-meta"><span>Los ${displayId(featured.id)}</span><span class="presentation-new" hidden>Neues Höchstgebot</span></div>
+          <div class="presentation-feature-meta"><span>Los ${displayNumber(featured.lot_number)}</span><span class="presentation-new" hidden>Neues Höchstgebot</span></div>
           <h2>${escape(featured.title)}</h2>
           <div class="presentation-price"><span></span><strong></strong></div>
         </div>`;
@@ -375,7 +375,7 @@ function renderDetail() {
       <p class="muted">Dieses Los wird vorbereitet. Hier erscheinen die Informationen, sobald es freigegeben ist.</p>
       <a class="button button--secondary" href="/">${icon('back')} Zum Katalog</a>
     </div>`);
-    $('#draft-number').textContent = `Los ${displayId(lot.id)}`;
+    $('#draft-number').textContent = `Los ${displayNumber(lot.lot_number)}`;
     $('#draft-title').textContent = lot.title;
     document.title = `${lot.title} · Baumauktion`;
     return;
@@ -385,7 +385,7 @@ function renderDetail() {
     <div class="detail-grid">
       <div id="detail-media"></div>
       <section class="detail-info" aria-labelledby="detail-title">
-        <div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span><span id="detail-status"></span></div>
+        <div class="lot-meta"><span class="lot-number" id="detail-number"></span><span id="detail-status"></span></div>
         <h1 id="detail-title"></h1>
         <p class="detail-description muted" id="detail-description"></p>
         <div class="price-panel">
@@ -409,6 +409,7 @@ function renderDetail() {
     renderGallery(media, lot);
     media.dataset.gallery = gallerySignature;
   }
+  $('#detail-number').textContent = `Los ${displayNumber(lot.lot_number)}`;
   $('#detail-title').textContent = lot.title;
   $('#detail-description').textContent = lot.description;
   $('#detail-description').hidden = !lot.description;
@@ -599,14 +600,14 @@ function renderTeam() {
     <article class="team-lot">
       <div class="team-lot-header">
         <div class="team-photo">${lotImage(lot)}</div>
-        <div><p class="team-lot-label">Los ${displayId(lot.id)}${lot.status === 'closed' ? ' · Beendet' : ''}</p>
+        <div><p class="team-lot-label">Los ${displayNumber(lot.lot_number)}${lot.status === 'closed' ? ' · Beendet' : ''}</p>
         <h2>${escape(lot.title)}</h2></div>
       </div>
       <div class="team-lot-bottom">
         <div class="team-price"><span>${lot.status === 'closed' && lot.highest === null ? 'Ohne Zuschlag' : priceLabel(lot)}</span>
           <strong>${lot.status === 'closed' && lot.highest === null ? '–' : price(lot)}</strong></div>
         ${lot.status === 'open' ? `<button class="button button--secondary team-bid" type="button" data-action="manual" data-id="${lot.id}"
-          aria-label="Bieten · Vor-Ort-Gebot für Los ${displayId(lot.id)}">Bieten ${icon('arrow')}</button>` : ''}
+          aria-label="Bieten · Vor-Ort-Gebot für Los ${displayNumber(lot.lot_number)}">Bieten ${icon('arrow')}</button>` : ''}
       </div>
     </article>`).join('') || '<p class="team-empty">Es sind noch keine Lose eingestellt.</p>';
   if (focused) (list.querySelector(`[data-id="${focused}"]`) ?? $('#scan-tree')).focus({ preventScroll: true });
@@ -619,7 +620,7 @@ function renderWinners(closedLots) {
   $('#winner-list').innerHTML = awards.length
     ? `<ul class="winner-list">${awards.map(lot => `
       <li class="winner-row">
-        <div><small>Los ${displayId(lot.id)}</small><strong>${escape(lot.title)}</strong></div>
+        <div><small>Los ${displayNumber(lot.lot_number)}</small><strong>${escape(lot.title)}</strong></div>
         <div><strong>${escape(lot.winner.name)}</strong><a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a></div>
         <strong class="winner-amount">${euro(lot.winner.amount)}</strong>
       </li>`).join('')}</ul>`
@@ -638,11 +639,11 @@ function renderAdminLots() {
     <div class="desk-lot-row">
       <button class="desk-lot" type="button" aria-pressed="${lot.id === selectedId}" data-action="select" data-id="${lot.id}">
         <span class="desk-thumb">${lotImage(lot)}</span>
-        <span class="desk-lot-name"><small>Los ${displayId(lot.id)} · ${state(lot)[1]}</small>
+        <span class="desk-lot-name"><small>Los ${displayNumber(lot.lot_number)} · ${state(lot)[1]}</small>
           <strong>${escape(lot.title)}</strong><span class="desk-lot-price">${price(lot)}</span></span>
       </button>
       ${lot.status === 'open' ? `<button class="button button--secondary desk-lot-quick" type="button"
-        data-action="manual" data-id="${lot.id}" aria-label="Bieten · Vor-Ort-Gebot für Los ${displayId(lot.id)}">Bieten</button>` : ''}
+        data-action="manual" data-id="${lot.id}" aria-label="Bieten · Vor-Ort-Gebot für Los ${displayNumber(lot.lot_number)}">Bieten</button>` : ''}
     </div>`).join('') || `<p class="list-empty">${data.trees.length ? 'Keine passenden Lose.' : 'Noch keine Lose.'}</p>`;
   if (focused.id) {
     const replacement = list.querySelector(`[data-action="${focused.action}"][data-id="${focused.id}"]`)
@@ -668,7 +669,7 @@ function renderAdminLot(lot) {
   panel.innerHTML = `
     <button class="back-link desk-back" type="button" data-action="back">${icon('back')} Zur Losliste</button>
     <div class="desk-lot-head">
-      <div><div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span>${badge(lot)}</div>
+      <div><div class="lot-meta"><span class="lot-number">Los ${displayNumber(lot.lot_number)}</span>${badge(lot)}</div>
       <h2>${escape(lot.title)}</h2></div>
       <div class="lot-actions">
         <button class="button button--secondary" type="button" data-action="edit" data-id="${lot.id}">Bearbeiten</button>
@@ -883,7 +884,7 @@ function listRecentBidders(form, savedBid) {
 }
 function showBid(lot, analog = false, opener) {
   showModal(analog ? 'Gebot vor Ort erfassen' : 'Gebot abgeben',
-    `<p class="modal-description">Los ${displayId(lot.id)} · ${escape(lot.title)}</p>
+    `<p class="modal-description" id="bid-lot-label"></p>
       <form class="stack-form bid-form" id="bid-form">
         ${analog ? '<p id="manual-saved" role="status" tabindex="-1" hidden></p>' : ''}
         <p id="bid-availability" class="notice notice--warning" hidden></p>
@@ -926,6 +927,7 @@ function showBid(lot, analog = false, opener) {
     const button = event.target.closest('[data-bid-add]');
     if (!button || saving) return;
     const current = data.trees.find(item => item.id === lot.id);
+    if (!current) return;
     const field = form.elements.amount;
     const increment = Number(button.dataset.bidAdd);
     const entered = Math.round(Number(field.value.trim().replace(',', '.')) * 100);
@@ -977,15 +979,19 @@ function updateBidDialog() {
   if (!bidLot || !modal.open) return;
   const lot = data.trees.find(item => item.id === bidLot);
   const form = $('#bid-form');
-  if (!lot || !form) return;
-  const closed = lot.status !== 'open';
+  if (!form) return;
+  const closed = lot?.status !== 'open';
   const blocked = closed || (lot.paused && !bidIsAnalog);
-  const minimum = $('#bid-minimum');
-  const minimumText = `Mindestens ${euro(lot.minimum)}`;
-  if (minimum.textContent !== minimumText) minimum.textContent = minimumText;
-  form.elements.amount.placeholder = inputEuro(lot.minimum);
+  if (lot) {
+    $('#bid-lot-label').textContent = `Los ${displayNumber(lot.lot_number)} · ${lot.title}`;
+    const minimum = $('#bid-minimum');
+    const minimumText = `Mindestens ${euro(lot.minimum)}`;
+    if (minimum.textContent !== minimumText) minimum.textContent = minimumText;
+    form.elements.amount.placeholder = inputEuro(lot.minimum);
+  }
   $('#bid-availability').hidden = !blocked;
-  $('#bid-availability').textContent = closed ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
+  $('#bid-availability').textContent = !lot ? 'Dieses Los ist nicht verfügbar.'
+    : closed ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
   form.querySelector('[type=submit]').disabled = saving || blocked;
   form.querySelectorAll('input, select, [data-bid-add]').forEach(control => { control.disabled = saving || blocked; });
 }
@@ -1116,7 +1122,7 @@ function editLot(lot) {
       selectedId = result.id;
     }
     modal.close();
-    toast(lot ? 'Los gespeichert.' : `Los ${displayId(result.id)} angelegt.`);
+    toast(lot ? 'Los gespeichert.' : `Los ${displayNumber(result.lot_number)} angelegt.`);
   });
 }
 function correctBid(lot, bid) {
@@ -1164,7 +1170,7 @@ function showQr(lot) {
 }
 function showFlyers(lots, opener) {
   const base = data.public_url || location.origin;
-  showModal(lots.length === 1 ? `Baum-Flyer · Los ${displayId(lots[0].id)}` : 'Baum-Flyer', `
+  showModal(lots.length === 1 ? `Baum-Flyer · Los ${displayNumber(lots[0].lot_number)}` : 'Baum-Flyer', `
     <div class="form-actions flyer-controls">
       ${lots.length === 1 ? `<a class="button button--secondary" href="/baum/${lots[0].id}">QR-Ziel ansehen</a>` : ''}
       <button class="button button--primary" type="button" id="print-flyers" disabled>Drucken / PDF</button>
@@ -1172,13 +1178,13 @@ function showFlyers(lots, opener) {
     <p data-flyer-status class="muted" role="status" hidden></p>
     <div class="flyer-list">${lots.map(lot => `
       <article class="flyer-sheet">
-        <header><span>${icon('tree')} Weihnachtsbaumauktion</span><strong>Los ${displayId(lot.id)}</strong></header>
+        <header><span>${icon('tree')} Weihnachtsbaumauktion</span><strong>Los ${displayNumber(lot.lot_number)}</strong></header>
         <h3>${escape(lot.title)}</h3>
         <div class="flyer-code">
-          <img src="/qr/${lot.id}" alt="QR-Code für Los ${displayId(lot.id)}">
+          <img src="/qr/${lot.id}" alt="QR-Code für Los ${displayNumber(lot.lot_number)}">
           <p>Baum ansehen und bieten</p>
           <span>${escape(base)}/baum/${lot.id}</span>
-          <a class="back-link flyer-download" href="/qr/${lot.id}" download="baum-los-${displayId(lot.id)}-qr.png">QR-PNG herunterladen</a>
+          <a class="back-link flyer-download" href="/qr/${lot.id}" download="baum-los-${displayNumber(lot.lot_number)}-qr.png">QR-PNG herunterladen</a>
         </div>
       </article>`).join('')}
     </div>`, opener);
@@ -1215,7 +1221,7 @@ async function prepareLots(button) {
 function showAudit() {
   showModal('Aktionsprotokoll', data.audit.length
     ? `<ul class="audit">${data.audit.map(entry => `<li><strong>${escape(entry.action)}</strong>
-      <span>${dateTime.format(new Date(entry.created))}${entry.tree ? ' · Los ' + displayId(entry.tree) : ''}</span>
+      <span>${dateTime.format(new Date(entry.created))}${entry.lot_number ? ' · Los ' + displayNumber(entry.lot_number) : ''}</span>
       ${entry.detail ? `<p>${escape(entry.detail)}</p>` : ''}</li>`).join('')}</ul>`
     : '<p class="modal-description">Es sind noch keine Aktionen erfasst.</p>');
 }
@@ -1237,33 +1243,47 @@ async function addDemo(button) {
 }
 
 function showTrash() {
-  const singles = data.trash.filter(lot => !lot.batch);
+  const trash = data.trash;
+  const singles = trash.filter(lot => !lot.batch);
   const groups = new Map();
-  for (const lot of data.trash) {
+  for (const lot of trash) {
     if (lot.batch) {
       if (!groups.has(lot.batch)) groups.set(lot.batch, []);
       groups.get(lot.batch).push(lot);
     }
   }
   const list = lots => `<ul class="trash-list">${lots.map(lot => `
-    <li><div><small>Los ${displayId(lot.id)} · ${dateTime.format(new Date(lot.removed_at))}</small>
+    <li><div><small>Los ${displayNumber(lot.lot_number)} · ${dateTime.format(new Date(lot.removed_at))}</small>
       <strong>${escape(lot.title)}</strong></div>
-      <button class="button button--secondary" type="button" data-restore="${lot.id}"
-        aria-label="Los ${displayId(lot.id)} wiederherstellen">Wiederherstellen</button></li>`).join('')}</ul>`;
+      <div class="trash-actions">
+        <button class="button button--secondary" type="button" data-restore="${lot.id}"
+          aria-label="Los ${displayNumber(lot.lot_number)} wiederherstellen">Wiederherstellen</button>
+        <button class="button button--secondary button--delete" type="button" data-purge-lot="${lot.id}"
+          aria-label="Los ${displayNumber(lot.lot_number)} endgültig löschen">Endgültig löschen</button>
+      </div></li>`).join('')}</ul>`;
   showModal('Papierkorb', `
     <p id="trash-message" role="status" hidden></p>
     <div id="trash-contents">
+      ${trash.length ? '<div class="trash-toolbar"><button type="button" class="button button--secondary button--delete" data-empty-trash>Papierkorb leeren</button></div>' : ''}
       ${singles.length ? list(singles) : ''}
       ${Array.from(groups, ([batch, lots]) => `<section class="trash-group">
         <div class="trash-group-title"><h3>Vorbereitete Lose (${lots.length})</h3>
           <button type="button" class="button button--secondary" data-restore-batch="${escape(batch)}">Gruppe wiederherstellen</button></div>
         ${list(lots)}</section>`).join('')}
-      ${data.trash.length ? '' : '<p class="modal-description">Der Papierkorb ist leer.</p>'}
+      ${trash.length ? '' : '<p class="modal-description">Der Papierkorb ist leer.</p>'}
     </div>`);
   const contents = $('#trash-contents');
   contents.onclick = async event => {
     const button = event.target.closest('button');
     if (!button || contents.dataset.saving) return;
+    if ('emptyTrash' in button.dataset) {
+      confirmTrashPurge(trash, true);
+      return;
+    }
+    if (button.dataset.purgeLot) {
+      confirmTrashPurge(trash.filter(lot => lot.id === Number(button.dataset.purgeLot)), false);
+      return;
+    }
     contents.dataset.saving = 'true';
     const batch = button.dataset.restoreBatch;
     const controls = contents.querySelectorAll('button');
@@ -1285,6 +1305,32 @@ function showTrash() {
       controls.forEach(control => { control.disabled = false; });
     }
   };
+}
+
+function confirmTrashPurge(lots, emptying) {
+  if (!lots.length) return;
+  const title = emptying ? 'Papierkorb leeren?' : 'Los endgültig löschen?';
+  const subject = lots.length === 1 ? `„${lots[0].title}“ wird` : `${lots.length} Lose werden`;
+  showModal(title, `
+    <p class="modal-description">${escape(subject)} samt Fotos und Geboten endgültig gelöscht. Dadurch werden die übrigen Lose neu nummeriert.</p>
+    <form class="stack-form" id="purge-form">
+      ${formMessage()}
+      <div class="form-actions">
+        <button class="button button--secondary" type="button" id="cancel-purge">Zurück</button>
+        <button class="button button--danger" type="submit">Endgültig löschen</button>
+      </div>
+    </form>`);
+  const cancel = $('#cancel-purge');
+  cancel.onclick = () => { if (!saving) showTrash(); };
+  cancel.focus({ preventScroll: true });
+  bindForm($('#purge-form'), async () => {
+    const result = await api('/api/admin/trash/purge', { ids: lots.map(lot => lot.id) });
+    await reading;
+    await refresh();
+    showTrash();
+    notice($('#trash-message'), result.deleted === 1 ? 'Los endgültig gelöscht.' : `${result.deleted} Lose endgültig gelöscht.`);
+    ($('#trash-contents button') ?? dismiss).focus({ preventScroll: true });
+  });
 }
 
 async function adminAction(button) {
