@@ -207,11 +207,8 @@ function renderCatalogLots() {
   $('#public-paused').hidden = !data.paused || Boolean(data.closed_at);
   const grid = $('#catalog-grid');
   const focused = document.activeElement?.closest('[data-lot-link]')?.dataset.lotLink;
-  grid.innerHTML = lots.map(lot => {
-    const open = lot.status === 'open';
-    const card = open ? `a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}"`
-      : 'article class="lot-card lot-card--closed"';
-    return `<${card}>
+  grid.innerHTML = lots.map(lot => `
+    <a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}">
       <div class="lot-media">${lotImage(lot)}</div>
       <div class="lot-body">
         <div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span>${badge(lot)}</div>
@@ -219,11 +216,10 @@ function renderCatalogLots() {
         <p class="lot-desc">${escape(lot.description)}</p>
         <div class="lot-footer">
           <div><span class="price-label">${priceLabel(lot)}</span><strong>${price(lot)}</strong></div>
-          ${open ? `<span class="lot-arrow" aria-hidden="true">${icon('arrow')}</span>` : ''}
+          <span class="lot-arrow" aria-hidden="true">${icon('arrow')}</span>
         </div>
       </div>
-    </${open ? 'a' : 'article'}>`;
-  }).join('') || showEmpty('Noch keine Bäume eingestellt', 'Sobald Lose verfügbar sind, findest du sie hier.');
+    </a>`).join('') || showEmpty('Noch keine Bäume eingestellt', 'Sobald Lose verfügbar sind, findest du sie hier.');
   if (focused) grid.querySelector(`[data-lot-link="${focused}"]`)?.focus({ preventScroll: true });
 }
 
@@ -398,8 +394,10 @@ function renderAdmin() {
   const deadline = $('#admin-deadline');
   const endText = deadlineText() || 'Noch keine Endzeit festgelegt';
   if (deadline.textContent !== endText) deadline.textContent = endText;
-  $('#edit-deadline').textContent = data.closes_at ? 'Auktionsende ändern' : 'Auktionsende festlegen';
-  $('#edit-deadline').hidden = finished;
+  const deadlineButton = $('#edit-deadline');
+  deadlineButton.textContent = finished ? 'Auktion wieder starten' : data.closes_at ? 'Auktionsende ändern' : 'Auktionsende festlegen';
+  deadlineButton.classList.toggle('button--primary', finished);
+  deadlineButton.classList.toggle('button--secondary', !finished);
   $('#create-lot').hidden = finished;
   $('#early-export').hidden = finished;
   const bidding = $('#admin-bidding');
@@ -558,20 +556,27 @@ function auctionDateFields(instant) {
   return { date: `${fields.year}-${fields.month}-${fields.day}`, time: `${fields.hour}:${fields.minute}` };
 }
 function editDeadline() {
-  const today = auctionDateFields(new Date()).date;
-  const value = data.closes_at ? auctionDateFields(new Date(data.closes_at)) : { date: today, time: '18:30' };
-  showModal('Gemeinsames Auktionsende', `<p class="modal-description">
-    Zur gewählten deutschen Ortszeit enden alle offenen Lose und die Zuschlagsliste wird erstellt.</p>
+  const restart = Boolean(data.closed_at);
+  const current = auctionDateFields(new Date());
+  const today = current.date;
+  let value = { date: today, time: '18:30' };
+  if (!restart && data.closes_at) value = auctionDateFields(new Date(data.closes_at));
+  if (restart && current.time >= value.time) value = auctionDateFields(new Date(Date.now() + 30 * 60_000));
+  const title = restart ? 'Auktion wieder starten' : 'Gemeinsames Auktionsende';
+  const description = restart
+    ? 'Die gemeinsam beendeten Lose werden wieder geöffnet. Bisherige Gebote bleiben erhalten und Online-Gebote werden freigegeben.'
+    : 'Zur gewählten deutschen Ortszeit enden alle offenen Lose und die Zuschlagsliste wird erstellt.';
+  showModal(title, `<p class="modal-description">${description}</p>
     <form class="stack-form" id="deadline-form">
       ${inputLabel('Datum', `<input type="date" name="date" min="${today}" value="${value.date}" required>`)}
       ${inputLabel('Uhrzeit (deutsche Zeit)', `<input type="time" name="time" value="${value.time}" required>`)}
       ${formMessage()}
-      <button class="button button--primary form-submit" type="submit">Auktionsende speichern</button>
+      <button class="button button--primary form-submit" type="submit">${restart ? title : 'Auktionsende speichern'}</button>
     </form>`);
   bindForm($('#deadline-form'), async fields => {
-    await api('/api/admin/deadline', Object.fromEntries(fields));
+    await api('/api/admin/deadline', { ...Object.fromEntries(fields), restart });
     modal.close();
-    toast('Auktionsende gespeichert.');
+    toast(restart ? 'Auktion wieder gestartet.' : 'Auktionsende gespeichert.');
   });
 }
 function consentLabel(text, required = true) {

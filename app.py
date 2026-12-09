@@ -218,6 +218,9 @@ def admin_data(_=Depends(auth)):
 @app.post('/api/admin/deadline')
 def save_deadline(p: dict, _=Depends(auth)):
     date, time_of_day = p.get('date'), p.get('time')
+    restart = p.get('restart', False)
+    if type(restart) is not bool:
+        fail(400, 'Ungültige Neustart-Einstellung.')
     if not isinstance(date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
         fail(400, 'Bitte ein gültiges Datum wählen.')
     if not isinstance(time_of_day, str) or not re.fullmatch(r'\d{2}:\d{2}', time_of_day):
@@ -231,11 +234,31 @@ def save_deadline(p: dict, _=Depends(auth)):
         fail(400, 'Bitte eine eindeutige Uhrzeit außerhalb der Zeitumstellung wählen.')
     with db(True) as c:
         instant = utc_now()
-        require_running(auction_timing(c), instant)
+        timing = auction_timing(c)
+        if restart:
+            if not timing['closed_at']:
+                fail(409, 'Die Auktion läuft bereits.')
+        else:
+            require_running(timing, instant)
         if deadline <= instant:
             fail(400, 'Das Auktionsende muss in der Zukunft liegen.')
         c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('closes_at',?)", (deadline.isoformat(),))
-        audit(c, 'Auktionsende festgelegt', detail=local.strftime('%d.%m.%Y um %H:%M Uhr'))
+        label = local.strftime('%d.%m.%Y um %H:%M Uhr')
+        if restart:
+            # A manual close recorded before the shared deadline remains in effect.
+            reopened = c.execute("""
+                UPDATE trees SET status='open'
+                WHERE status='closed' AND COALESCE((
+                    SELECT action FROM audit
+                    WHERE tree=trees.id AND action IN ('Zuschlag/Ende', 'Wieder geöffnet')
+                    ORDER BY id DESC LIMIT 1
+                ), '') != 'Zuschlag/Ende'
+            """).rowcount
+            c.execute("DELETE FROM settings WHERE key='closed_at'")
+            c.execute("UPDATE settings SET value='0' WHERE key='paused'")
+            audit(c, 'Auktion wieder gestartet', detail=f'{reopened} Lose wieder geöffnet · {label}')
+        else:
+            audit(c, 'Auktionsende festgelegt', detail=label)
     return {'closes_at': deadline.isoformat()}
 @app.get('/photo/{id}')
 def photo(id:int):

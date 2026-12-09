@@ -191,4 +191,46 @@ class AuctionTests(unittest.TestCase):
             finally:
                 with db(True) as c:
                     c.execute("DELETE FROM settings WHERE key IN ('closes_at','closed_at')")
+
+    def test_restart_reopens_only_lots_closed_at_the_shared_deadline(self):
+        manual = self.post('/api/admin/tree', {'title': 'Manuell beendet', 'start': '10'}, True).json()['id']
+        self.assertEqual(self.post(f'/api/admin/status/{manual}', {
+            'action': 'closed', 'expected_winner': None,
+        }, True).status_code, 200)
+        deadline_path = '/api/admin/deadline'
+        schedule = {'date': '2026-12-09', 'time': '18:10'}
+        restart = {**schedule, 'time': '18:30', 'restart': True}
+        bid_path = f'/api/bid/{self.id}'
+
+        with patch('app.utc_now', return_value=datetime(2026, 12, 9, 17, tzinfo=timezone.utc)) as clock:
+            try:
+                self.assertEqual(self.post(bid_path, self.payload('20')).status_code, 200)
+                self.assertEqual(self.post('/api/admin/pause', {'paused': True}, True).status_code, 200)
+                self.assertEqual(self.post(deadline_path, schedule, True).status_code, 200)
+                clock.return_value = datetime(2026, 12, 9, 17, 10, tzinfo=timezone.utc)
+                ended = self.client.get('/api/admin', auth=self.auth).json()
+                self.assertEqual(ended['closed_at'], '2026-12-09T17:10:00+00:00')
+                self.assertEqual(self.post(deadline_path, restart).status_code, 401)
+                self.assertEqual(self.post(deadline_path, {**restart, 'time': '18:10'}, True).status_code, 400)
+                self.assertEqual(self.post(deadline_path, restart, True).json(), {'closes_at': '2026-12-09T17:30:00+00:00'})
+                view = self.client.get('/api/admin', auth=self.auth).json()
+                lots = {lot['id']: lot for lot in view['trees']}
+                self.assertEqual(lots[self.id]['status'], 'open')
+                self.assertEqual(lots[self.id]['winner']['amount'], 2000)
+                self.assertEqual(lots[manual]['status'], 'closed')
+                self.assertIsNone(view['closed_at'])
+                self.assertFalse(view['paused'])
+                self.assertEqual(self.post(bid_path, self.payload('21')).status_code, 200)
+                self.assertEqual(self.post(deadline_path, restart, True).status_code, 409)
+
+                clock.return_value = datetime(2026, 12, 9, 17, 30, tzinfo=timezone.utc)
+                again = self.client.get('/api/admin', auth=self.auth).json()
+                self.assertEqual(again['closed_at'], '2026-12-09T17:30:00+00:00')
+                lots = {lot['id']: lot for lot in again['trees']}
+                self.assertEqual(lots[self.id]['status'], 'closed')
+                self.assertEqual(lots[self.id]['winner']['amount'], 2100)
+            finally:
+                with db(True) as c:
+                    c.execute("DELETE FROM settings WHERE key IN ('closes_at','closed_at')")
+                    c.execute("UPDATE settings SET value='0' WHERE key='paused'")
 if __name__=='__main__': unittest.main()
