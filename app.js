@@ -116,6 +116,7 @@ async function api(url, payload) {
 
 function state(lot) {
   if (lot.status === 'demo') return ['closed', 'Demo'];
+  if (lot.status === 'draft') return ['closed', 'Entwurf'];
   if (lot.status === 'closed') return ['closed', 'Beendet'];
   if (lot.paused) return ['paused', 'Online pausiert'];
   return ['open', 'Offen'];
@@ -165,7 +166,7 @@ function showModal(title, content, opener = document.activeElement) {
   scanner?.abort();
   scanner = undefined;
   modalContent.innerHTML = `<h2 id="modal-title">${escape(title)}</h2>${content}`;
-  modal.classList.remove('printing');
+  modal.classList.remove('printing', 'printing--flyers');
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
@@ -251,6 +252,8 @@ function renderCatalogLots() {
 }
 
 let presentationRoster;
+let featureRoster;
+let featuredLotId;
 let displayedPrices = new Map();
 let highlightedLots = new Set();
 let highlightTimer;
@@ -272,7 +275,7 @@ function updatePresentationClock() {
 }
 
 function updatePresentationHighlights() {
-  for (const card of main.querySelectorAll('.presentation-lot')) {
+  for (const card of main.querySelectorAll('.presentation-lot, .presentation-feature[data-lot]')) {
     const highlighted = highlightedLots.has(Number(card.dataset.lot));
     card.classList.toggle('presentation-lot--highlighted', highlighted);
     card.querySelector('.presentation-new').hidden = !highlighted;
@@ -286,7 +289,13 @@ function renderPresentation() {
         <h1 id="presentation-title">Aktuelle Gebote</h1>
         <p id="presentation-time"></p>
       </div>
-      <div id="presentation-lots" class="presentation-grid"></div>
+      <div class="presentation-layout">
+        <article class="presentation-feature" id="presentation-feature" hidden></article>
+        <section class="presentation-overview" aria-labelledby="presentation-overview-title">
+          <h2 id="presentation-overview-title">Alle Lose</h2>
+          <div id="presentation-lots"></div>
+        </section>
+      </div>
     </section>`);
   const grid = $('#presentation-lots');
   const roster = JSON.stringify(data.trees.map(lot => [lot.id, lot.title, lot.photos]));
@@ -294,12 +303,10 @@ function renderPresentation() {
     presentationRoster = roster;
     grid.innerHTML = data.trees.map(lot => `
       <article class="presentation-lot" data-lot="${lot.id}">
-        <div class="presentation-photo">${lotImage(lot, true)}</div>
-        <div class="presentation-lot-content">
-          <div class="presentation-lot-meta"><span>Los ${displayId(lot.id)}</span><span class="presentation-new" hidden>Neues Höchstgebot</span></div>
-          <h2>${escape(lot.title)}</h2>
-          <div class="presentation-price"><span></span><strong></strong></div>
-        </div>
+        <div class="presentation-thumb">${lotImage(lot, true)}</div>
+        <div class="presentation-name"><span>Los ${displayId(lot.id)}</span><h3>${escape(lot.title)}</h3></div>
+        <div class="presentation-price"><span></span><strong></strong></div>
+        <span class="presentation-new presentation-new--row" role="img" aria-label="Neues Höchstgebot" hidden></span>
       </article>`).join('') || '<p class="presentation-empty">Noch keine Lose eingestellt.</p>';
   }
   const raised = data.trees.filter(lot => {
@@ -315,16 +322,43 @@ function renderPresentation() {
       updatePresentationHighlights();
     }, 10000);
   }
+  const featured = raised.at(-1) ?? data.trees.find(lot => lot.id === featuredLotId)
+    ?? data.trees.find(lot => lot.status === 'open') ?? data.trees[0];
+  const focus = $('#presentation-feature');
+  focus.hidden = !featured;
+  if (featured) {
+    featuredLotId = featured.id;
+    focus.dataset.lot = featured.id;
+    const snapshot = JSON.stringify([featured.id, featured.title, featured.photos]);
+    if (snapshot !== featureRoster || !focus.childElementCount) {
+      featureRoster = snapshot;
+      focus.innerHTML = `
+        <div aria-hidden="true" class="presentation-feature-media">${lotImage(featured, true)}</div>
+        <div class="presentation-feature-content">
+          <div class="presentation-feature-meta"><span>Los ${displayId(featured.id)}</span><span class="presentation-new" hidden>Neues Höchstgebot</span></div>
+          <h2>${escape(featured.title)}</h2>
+          <div class="presentation-price"><span></span><strong></strong></div>
+        </div>`;
+    }
+  }
+  $('#presentation-overview-title').hidden = !data.trees.length;
+  $('#presentation-title').textContent = data.closed_at ? 'Zuschläge' : 'Aktuelle Gebote';
   displayedPrices = new Map(data.trees.map(lot => [lot.id, lot.highest]));
   for (const lot of data.trees) {
     const card = grid.querySelector(`[data-lot="${lot.id}"]`);
-    const label = lot.status === 'closed' && lot.highest === null ? 'Ohne Zuschlag' : priceLabel(lot);
-    card.querySelector('.presentation-price').classList.toggle('presentation-price--wide', (lot.highest ?? lot.start) >= 1_000_000);
-    card.querySelector('.presentation-price span').textContent = label;
-    card.querySelector('.presentation-price strong').textContent = lot.status === 'closed' && lot.highest === null ? '–' : price(lot);
+    updatePresentationPrice(card, lot);
   }
+  if (featured) updatePresentationPrice(focus, featured);
   updatePresentationHighlights();
   updatePresentationClock();
+}
+
+function updatePresentationPrice(card, lot) {
+  const noAward = lot.status === 'closed' && lot.highest === null;
+  const panel = card.querySelector('.presentation-price');
+  panel.classList.toggle('presentation-price--wide', (lot.highest ?? lot.start) >= 1_000_000);
+  panel.querySelector('span').textContent = noAward ? 'Ohne Zuschlag' : priceLabel(lot);
+  panel.querySelector('strong').textContent = noAward ? '–' : price(lot);
 }
 
 function renderDetail() {
@@ -332,6 +366,17 @@ function renderDetail() {
   if (!lot) {
     setView('missing', `<div class="missing"><h1>Baum nicht gefunden</h1>
       <a class="button button--secondary" href="/">${icon('back')} Zum Katalog</a></div>`);
+    return;
+  }
+  if (lot.status === 'draft') {
+    setView('draft', `<div class="missing">
+      <p class="lot-number" id="draft-number"></p><h1 id="draft-title"></h1>
+      <p class="muted">Dieses Los wird vorbereitet. Hier erscheinen die Informationen, sobald es freigegeben ist.</p>
+      <a class="button button--secondary" href="/">${icon('back')} Zum Katalog</a>
+    </div>`);
+    $('#draft-number').textContent = `Los ${displayId(lot.id)}`;
+    $('#draft-title').textContent = lot.title;
+    document.title = `${lot.title} · Baumauktion`;
     return;
   }
   setView('detail', `
@@ -453,6 +498,8 @@ function renderAdmin() {
       <div class="desk-heading-actions">
         <button class="button button--primary" type="button" data-action="scan" id="scan-tree">${icon('qr')} QR scannen</button>
         <button class="button button--secondary" type="button" data-action="new" id="create-lot">${icon('plus')} Los anlegen</button>
+        <button class="button button--secondary" type="button" data-action="prepare" id="prepare-lots">5 Lose vorbereiten</button>
+        <button class="button button--secondary" type="button" data-action="flyers" id="show-flyers" hidden>${icon('qr')} Baum-Flyer</button>
       </div>
     </section>
     <div class="desk-deadline">
@@ -492,9 +539,11 @@ function renderAdmin() {
   const closedLots = data.trees.filter(lot => lot.status === 'closed');
   const total = closedLots.reduce((sum, lot) => sum + (lot.highest ?? 0), 0);
   const openCount = data.trees.filter(lot => lot.status === 'open').length;
+  const draftCount = data.trees.filter(lot => lot.status === 'draft').length;
   const demo = data.trees.find(lot => lot.status === 'demo');
   $('#admin-summary').innerHTML = `<strong>${openCount}</strong> offen <span aria-hidden="true">·</span>
     <strong>${closedLots.length}</strong> beendet <span aria-hidden="true">·</span>
+    ${draftCount ? `<strong>${draftCount}</strong> Entwürfe <span aria-hidden="true">·</span>` : ''}
     <strong>${euro(total)}</strong> Zuschläge`;
   $('#create-demo').hidden = Boolean(demo);
   $('#view-demo').hidden = !demo;
@@ -508,6 +557,8 @@ function renderAdmin() {
   deadlineButton.classList.toggle('button--primary', finished);
   deadlineButton.classList.toggle('button--secondary', !finished);
   $('#create-lot').hidden = finished;
+  $('#prepare-lots').hidden = Boolean(data.prepared_lots.length);
+  $('#show-flyers').hidden = !data.prepared_lots.length;
   $('#early-export').hidden = finished;
   const bidding = $('#admin-bidding');
   bidding.className = `status status--${finished ? 'closed' : data.paused ? 'paused' : 'open'}`;
@@ -517,6 +568,44 @@ function renderAdmin() {
   renderWinners(closedLots);
   renderAdminLots();
 }
+
+function renderTeam() {
+  setView('team', `
+    <section class="team-board" aria-labelledby="team-title">
+      <div class="team-heading">
+        <div><h1 id="team-title">Vor-Ort-Gebote</h1><p id="team-summary" class="muted" role="status"></p></div>
+        <div class="team-actions">
+          <button class="button button--primary" type="button" data-action="scan" id="scan-tree">${icon('qr')} QR scannen</button>
+          <button class="text-button underlined" type="button" data-action="logout">Abmelden</button>
+        </div>
+      </div>
+      <div class="team-lots" id="team-lots"></div>
+    </section>`);
+  const openCount = data.trees.filter(lot => lot.status === 'open').length;
+  const summary = data.closed_at ? 'Auktion beendet' : openCount === 1 ? '1 offenes Los' : `${openCount} offene Lose`;
+  if ($('#team-summary').textContent !== summary) $('#team-summary').textContent = summary;
+  const list = $('#team-lots');
+  const roster = JSON.stringify(data.trees);
+  if (list.dataset.roster === roster) return;
+  list.dataset.roster = roster;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
+  list.innerHTML = data.trees.map(lot => `
+    <article class="team-lot">
+      <div class="team-lot-header">
+        <div class="team-photo">${lotImage(lot)}</div>
+        <div><p class="team-lot-label">Los ${displayId(lot.id)}${lot.status === 'closed' ? ' · Beendet' : ''}</p>
+        <h2>${escape(lot.title)}</h2></div>
+      </div>
+      <div class="team-lot-bottom">
+        <div class="team-price"><span>${lot.status === 'closed' && lot.highest === null ? 'Ohne Zuschlag' : priceLabel(lot)}</span>
+          <strong>${lot.status === 'closed' && lot.highest === null ? '–' : price(lot)}</strong></div>
+        ${lot.status === 'open' ? `<button class="button button--secondary team-bid" type="button" data-action="manual" data-id="${lot.id}"
+          aria-label="Bieten · Vor-Ort-Gebot für Los ${displayId(lot.id)}">Bieten ${icon('arrow')}</button>` : ''}
+      </div>
+    </article>`).join('') || '<p class="team-empty">Es sind noch keine Lose eingestellt.</p>';
+  if (focused) (list.querySelector(`[data-id="${focused}"]`) ?? $('#scan-tree')).focus({ preventScroll: true });
+}
+
 function renderWinners(closedLots) {
   $('#auction-results').hidden = !data.closed_at;
   if (!data.closed_at) return;
@@ -568,6 +657,7 @@ function renderAdminLot(lot) {
   }
   const closed = lot.status === 'closed';
   const demo = lot.status === 'demo';
+  const draft = lot.status === 'draft';
   const bids = lot.bids;
   panel.innerHTML = `
     <button class="back-link desk-back" type="button" data-action="back">${icon('back')} Zur Losliste</button>
@@ -585,10 +675,10 @@ function renderAdminLot(lot) {
       <div class="desk-winner">${lot.winner
         ? `<span class="price-label">${closed ? 'Käufer' : 'Führendes Gebot'}</span><strong>${escape(lot.winner.name)}</strong>
           <a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a>`
-        : `<span class="muted">${demo ? 'Zur Vorführung' : 'Noch kein Gebot'}</span>`}</div>
+        : `<span class="muted">${draft ? 'Für die Veröffentlichung vorbereiten' : demo ? 'Zur Vorführung' : 'Noch kein Gebot'}</span>`}</div>
     </div>
     <div class="desk-actions">${lotActions(lot)}</div>
-    <section class="history" aria-label="Gebotshistorie" ${demo ? 'hidden' : ''}>
+    <section class="history" aria-label="Gebotshistorie" ${demo || draft ? 'hidden' : ''}>
       <h3>Gebotshistorie <span>${bids.length}</span></h3>
       ${bids.length ? `<ul class="bids">${bids.map(bid => bidRow(bid, lot)).join('')}</ul>`
         : '<p class="muted history-empty">Online-Gebote und Gebote vor Ort erscheinen hier.</p>'}
@@ -600,9 +690,10 @@ function renderAdminLot(lot) {
   }
 }
 function lotActions(lot) {
-  if (lot.status === 'demo') {
+  if (lot.status === 'demo' || lot.status === 'draft') {
     const publish = data.closed_at ? '' : `<button class="button button--primary" type="button" data-action="publish" data-id="${lot.id}">Als Live-Los veröffentlichen</button>`;
-    return `${publish}<a class="button button--secondary" href="/baum/${lot.id}">Demo ansehen ${icon('arrow')}</a>`;
+    const label = lot.status === 'demo' ? 'Demo ansehen' : 'QR-Ziel ansehen';
+    return `${publish}<a class="button button--secondary" href="/baum/${lot.id}">${label} ${icon('arrow')}</a>`;
   }
   if (lot.status === 'closed') {
     return data.closes_at ? '' : `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`;
@@ -627,14 +718,16 @@ function scanTree(value) {
   const id = Number(match[1]);
   const lot = Number.isSafeInteger(id) && data.trees.find(item => item.id === id);
   if (!lot) return 'Dieses Los gibt es in der Auktion nicht.';
-  if (lot.status !== 'open') return lot.status === 'demo'
-    ? 'Dieses Demo-Los ist noch nicht zum Bieten freigegeben.'
-    : 'Dieses Los ist beendet. Dafür werden keine Gebote angenommen.';
-  search = '';
-  $('#lot-search').value = '';
-  selectedId = lot.id;
-  mobileDetail = true;
-  renderAdminLots();
+  if (lot.status !== 'open') return lot.status === 'closed'
+    ? 'Dieses Los ist beendet. Dafür werden keine Gebote angenommen.'
+    : 'Dieses Los ist noch nicht zum Bieten freigegeben.';
+  if (data.role === 'admin') {
+    search = '';
+    $('#lot-search').value = '';
+    selectedId = lot.id;
+    mobileDetail = true;
+    renderAdminLots();
+  }
   showBid(lot, true);
   return '';
 }
@@ -759,7 +852,8 @@ function consentLabel(text, required = true) {
 }
 function listRecentBidders(form, savedBid) {
   const picker = $('#recent-bidder');
-  const bids = data.trees.flatMap(lot => lot.bids).filter(bid => bid.source === 'analog' && !bid.void);
+  const bids = data.role === 'team' ? [...data.onsite_contacts]
+    : data.trees.flatMap(lot => lot.bids).filter(bid => bid.source === 'analog' && !bid.void);
   if (savedBid) bids.push(savedBid);
   bids.sort((a, b) => b.id - a.id);
   const contacts = new Map();
@@ -1050,16 +1144,66 @@ function correctBid(lot, bid) {
   });
 }
 function showQr(lot) {
-  const id = lot?.id ?? 0;
-  const url = (data.public_url || location.origin) + (lot ? `/baum/${id}` : '/');
-  showModal(lot ? `QR-Code · Los ${displayId(id)}` : 'Katalog-QR',
-    `<div class="qr-print"><p>${escape(lot ? lot.title : 'Weihnachtsbaumauktion')}</p>
-    <img class="qr" src="/qr/${id}" alt="QR-Code zum ${lot ? 'Los' : 'Katalog'}">
+  if (lot) return showFlyers([lot]);
+  const url = (data.public_url || location.origin) + '/';
+  showModal('Katalog-QR',
+    `<div class="qr-print"><p>Weihnachtsbaumauktion</p>
+    <img class="qr" src="/qr/0" alt="QR-Code zum Katalog">
     <p class="qr-url">${escape(url)}</p></div>
-    <div class="form-actions"><a class="button button--secondary" href="${lot ? '/baum/' + id : '/'}">Ansehen</a>
+    <div class="form-actions"><a class="button button--secondary" href="/">Ansehen</a>
     <button class="button button--primary" type="button" id="print-qr">Drucken / PDF</button></div>`);
   modal.classList.add('printing');
   $('#print-qr').onclick = () => window.print();
+}
+function showFlyers(lots, opener) {
+  const base = data.public_url || location.origin;
+  showModal(lots.length === 1 ? `Baum-Flyer · Los ${displayId(lots[0].id)}` : 'Baum-Flyer', `
+    <div class="form-actions flyer-controls">
+      ${lots.length === 1 ? `<a class="button button--secondary" href="/baum/${lots[0].id}">QR-Ziel ansehen</a>` : ''}
+      <button class="button button--primary" type="button" id="print-flyers" disabled>Drucken / PDF</button>
+    </div>
+    <p data-flyer-status class="muted" role="status" hidden></p>
+    <div class="flyer-list">${lots.map(lot => `
+      <article class="flyer-sheet">
+        <header><span>${icon('tree')} Weihnachtsbaumauktion</span><strong>Los ${displayId(lot.id)}</strong></header>
+        <h3>${escape(lot.title)}</h3>
+        <div class="flyer-code">
+          <img src="/qr/${lot.id}" alt="QR-Code für Los ${displayId(lot.id)}">
+          <p>Baum ansehen und bieten</p>
+          <span>${escape(base)}/baum/${lot.id}</span>
+          <a class="back-link flyer-download" href="/qr/${lot.id}" download="baum-los-${displayId(lot.id)}-qr.png">QR-PNG herunterladen</a>
+        </div>
+      </article>`).join('')}
+    </div>`, opener);
+  modal.classList.add('printing', 'printing--flyers');
+  const button = $('#print-flyers');
+  const status = $('[data-flyer-status]');
+  button.onclick = () => window.print();
+  Promise.all(Array.from(modalContent.querySelectorAll('.flyer-sheet img'), image => image.decode())).then(() => {
+    button.disabled = false;
+  }).catch(() => {
+    status.textContent = 'Ein QR-Code konnte nicht geladen werden. Öffne die Flyer erneut.';
+    status.hidden = false;
+  });
+}
+
+function showPreparedFlyers() {
+  const lots = data.prepared_lots.map(id => data.trees.find(lot => lot.id === id)).filter(Boolean);
+  if (lots.length) showFlyers(lots, $('#show-flyers'));
+}
+
+async function prepareLots(button) {
+  button.disabled = true;
+  try {
+    await api('/api/admin/prepare-lots', {});
+    await reading;
+    await refresh();
+    showPreparedFlyers();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 function showAudit() {
   showModal('Aktionsprotokoll', data.audit.length
@@ -1112,6 +1256,12 @@ async function adminAction(button) {
       break;
     case 'demo':
       addDemo(button);
+      break;
+    case 'prepare':
+      prepareLots(button);
+      break;
+    case 'flyers':
+      showPreparedFlyers();
       break;
     case 'publish': {
       const online = data.paused ? 'Online-Gebote bleiben pausiert, bis du sie freigibst.' : 'Gäste können sofort bieten.';
@@ -1203,9 +1353,12 @@ modal.addEventListener('close', () => {
   scanner?.abort();
   scanner = undefined;
   bidLot = undefined;
-  modal.classList.remove('printing');
+  modal.classList.remove('printing', 'printing--flyers');
   if (returnFocus?.isConnected) {
     returnFocus.focus({ preventScroll: true });
+  } else if (returnFocus?.classList.contains('team-bid')) {
+    const replacement = $('#team-lots')?.querySelector(`[data-id="${returnFocus.dataset.id}"]`);
+    (replacement ?? $('#scan-tree'))?.focus({ preventScroll: true });
   } else if (returnFocus?.dataset.action === 'manual') {
     const fromList = returnFocus.classList.contains('desk-lot-quick');
     const wrapper = fromList ? $('#admin-list') : $('#desk-detail');
@@ -1232,15 +1385,23 @@ async function loadView() {
       if (!publicData) publicData = await api('/api/trees');
       next = await api('/api/admin');
     } else {
-      next = await api(lotId ? '/api/trees?include_demo=true' : '/api/trees');
+      next = await api(lotId ? `/api/trees?include_demo=true&draft_id=${lotId}` : '/api/trees');
       publicData = next;
     }
     $('#privacy').disabled = false;
     const nextSignature = JSON.stringify(next);
     if (nextSignature !== signature) {
+      if (isAdmin && data && data.role !== next.role && modal.open) modal.close();
       data = next;
       signature = nextSignature;
-      if (isAdmin) renderAdmin();
+      if (isAdmin) {
+        const team = data.role === 'team';
+        document.body.classList.toggle('team', team);
+        document.title = team ? 'Vor-Ort-Gebote · Baumauktion' : 'Auktionsleitung · Baumauktion';
+        $('#catalog-link').hidden = team;
+        if (team) renderTeam();
+        else renderAdmin();
+      }
       else if (isPresentation) renderPresentation();
       else if (lotId) renderDetail();
       else renderCatalog();
