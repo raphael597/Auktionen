@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from unittest.mock import patch
 from PIL import Image
+import qrcode
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
@@ -188,7 +189,6 @@ class AuctionTests(unittest.TestCase):
         self.assertEqual(edited.status_code, 200, edited.text)
         self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload('20')).status_code, 200)
         other = self.post('/api/admin/tree', {'title': 'Verbleibender Baum', 'start': '10'}, True).json()
-        surviving_qr = self.admin.get(f'/qr/{other["id"]}').content
         self.assertEqual(self.post(f'/api/admin/tree/{self.id}/trash', {}, True).status_code, 200)
         before = next(t for t in self.client.get('/api/trees').json()['trees'] if t['id'] == other['id'])
         self.assertEqual(before['lot_number'], other['lot_number'])
@@ -203,7 +203,13 @@ class AuctionTests(unittest.TestCase):
         self.assertEqual(self.post(f'/api/admin/tree/{self.id}/restore', {}, True).status_code, 404)
         after = next(t for t in self.client.get('/api/trees').json()['trees'] if t['id'] == other['id'])
         self.assertEqual(after['lot_number'], other['lot_number'] - 1)
-        self.assertEqual(self.admin.get(f'/qr/{other["id"]}').content, surviving_qr)
+        expected = io.BytesIO()
+        qrcode.make(f'https://auction.example.org/baum/{after["lot_number"]}?ref={other["id"]}').save(expected, format='PNG')
+        self.assertEqual(self.admin.get(f'/qr/{other["id"]}').content, expected.getvalue())
+        self.assertEqual(self.client.get(f'/api/trees?lot_number={after["lot_number"]}').json()['selected_lot'], other['id'])
+        self.assertEqual(self.client.get(f'/api/trees?lot_number={other["id"]}').json()['selected_lot'], other['id'])
+        prior_link = f'/api/trees?lot_number={before["lot_number"]}&ref={other["id"]}'
+        self.assertEqual(self.client.get(prior_link).json()['selected_lot'], other['id'])
 
         self.assertEqual(self.post(f'/api/admin/tree/{other["id"]}/trash', {}, True).status_code, 200)
         self.assertEqual(self.post(purge, {'ids': [other['id']]}, True).json(), {'deleted': 1})
@@ -211,6 +217,9 @@ class AuctionTests(unittest.TestCase):
         self.assertGreater(created['id'], other['id'])
         self.assertEqual(created['lot_number'], after['lot_number'])
         self.assertEqual(self.admin.get(f'/qr/{other["id"]}').status_code, 404)
+        self.assertIsNone(self.client.get(prior_link).json()['selected_lot'])
+        self.assertIsNone(self.client.get(f'/api/trees?lot_number={after["lot_number"]}&ref={other["id"]}').json()['selected_lot'])
+        self.assertEqual(self.client.get(f'/api/trees?lot_number={created["lot_number"]}').json()['selected_lot'], created['id'])
         self.assertEqual(self.post(purge, {'ids': [other['id']]}, True).json(), {'deleted': 0})
 
     def test_purging_prepared_lots_clears_the_group_and_keeps_old_qr_ids_retired(self):
