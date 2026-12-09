@@ -82,7 +82,7 @@ class AuctionTests(unittest.TestCase):
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(self.client.get(photo_path).content, old_photo)
 
-    def test_demo_can_be_shared_without_accepting_bids(self):
+    def test_demo_accepts_bids_only_after_publication(self):
         self.assertEqual(self.post('/api/admin/demo', {}).status_code, 401)
         first = self.post('/api/admin/demo', {}, True)
         second = self.post('/api/admin/demo', {}, True)
@@ -103,7 +103,25 @@ class AuctionTests(unittest.TestCase):
             self.assertGreater(len(photo.content), 1000)
         self.assertEqual(self.post(f'/api/bid/{demo_id}', self.payload('30')).status_code, 409)
         self.assertEqual(self.post(f'/api/admin/bid/{demo_id}', self.payload('30'), True).status_code, 409)
-        self.assertEqual(self.post(f'/api/admin/status/{demo_id}', {'action': 'open'}, True).status_code, 409)
+        status_path = f'/api/admin/status/{demo_id}'
+        self.assertEqual(self.post(status_path, {'action': 'open'}, True).status_code, 409)
+        self.assertEqual(self.post(status_path, {'action': 'publish'}).status_code, 401)
+        try:
+            self.assertEqual(self.post('/api/admin/pause', {'paused': True}, True).status_code, 200)
+            self.assertEqual(self.post(status_path, {'action': 'publish'}, True).status_code, 200)
+            catalog = self.client.get('/api/trees').json()['trees']
+            live = next(lot for lot in catalog if lot['id'] == demo_id)
+            self.assertEqual(live['status'], 'open')
+            self.assertEqual(live['description'], demo['description'])
+            self.assertEqual(live['start'], demo['start'])
+            self.assertEqual(live['photos'], demo['photos'])
+            self.assertEqual(self.post(f'/api/bid/{demo_id}', self.payload('30')).status_code, 409)
+        finally:
+            self.post('/api/admin/pause', {'paused': False}, True)
+        self.assertEqual(self.post(f'/api/bid/{demo_id}', self.payload('30')).status_code, 200)
+        self.assertEqual(self.post(status_path, {'action': 'publish'}, True).status_code, 409)
+        admin = self.client.get('/api/admin', auth=self.auth).json()
+        self.assertEqual(len([event for event in admin['audit'] if event['action'] == 'Demo-Los veröffentlicht']), 1)
 
     def test_coolify_domain_changes_replace_stale_public_url(self):
         primary, allowed = public_location(

@@ -308,9 +308,15 @@ def void(id:int,p:dict,_=Depends(auth)):
 @app.post('/api/admin/status/{id}')
 def status(id:int,p:dict,_=Depends(auth)):
     action=p.get('action')
-    if action not in ('open','closed'): fail(400,'Ungültiger Status')
+    if action not in ('open', 'closed', 'publish'): fail(400,'Ungültiger Status')
     with db(True) as c:
         t=tree(c,id)
+        if action == 'publish':
+            if t['status'] != 'demo':
+                fail(409, 'Dieses Los ist bereits veröffentlicht.')
+            c.execute("UPDATE trees SET status='open' WHERE id=?", (id,))
+            audit(c, 'Demo-Los veröffentlicht', id)
+            return {'ok': True}
         if t['status'] == 'demo':
             fail(409, 'Das Demo-Los dient zur Ansicht.')
         if action=='closed' and 'expected_winner' not in p: fail(400,'Aktuellen Zuschlag bestätigen.')
