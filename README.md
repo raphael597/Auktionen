@@ -66,21 +66,22 @@ auktion.example.org {
 
 Ports 80 und 443 für den Reverse Proxy freigeben. Änderungen in die bestehende Proxy-Konfiguration einfügen. Zugangsdaten nur über HTTPS nutzen. Bei Proxybetrieb kann die IP-Drosselung gemeinsame IPs betreffen. Bei Bedarf `BIDS_PER_IP_MINUTE` anpassen und nur vertrauenswürdige Proxys zur Weiterleitung der Client-IP zulassen.
 
-Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar ist. Unter `/admin` einen Testbaum anlegen. Mit einem zweiten Gerät über mobile Daten einen QR-Code scannen und bieten, parallel analog bieten, einen Testzuschlag erteilen und den Export prüfen. Für den Probelauf ein separates Datenvolume verwenden.
+Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar ist. Unter `/admin` Testbäume anlegen und ein gemeinsames Ende für den Probelauf speichern. Mit einem zweiten Gerät über mobile Daten einen QR-Code scannen und bieten, parallel vor Ort ein Gebot erfassen und nach Ablauf die Zuschlagsliste und den CSV-Export prüfen. Für den Probelauf ein separates Datenvolume verwenden.
 
 ## Ablauf am Veranstaltungstag
 
 - Unter `/admin` legt „Demo-Los anlegen“ eine ausgefüllte Nordmanntanne mit drei Fotos und 30 € Beispiel-Startpreis an. Mit „Demo ansehen“ oder dem Los-QR lässt sich die Galerie vorführen. Über „Als Live-Los veröffentlichen“ wird daraus ein reguläres Los im Katalog. Prüfe vorher Angaben, Fotos und Startpreis. Der vorhandene Link und der QR-Code bleiben gültig. Online-Gebote sind möglich, sobald sie für die Auktion freigegeben sind.
 - Unter `/admin` über „Los anlegen“ Name, Beschreibung und Startpreis erfassen. Pro Los sind bis zu acht Fotos möglich. JPG, PNG und WebP bis 8 MB werden auf maximal 1600 Pixel verkleinert und als JPEG ohne EXIF gespeichert. Das ausgewählte Hauptbild erscheint im Katalog und zuerst in der Losgalerie.
-- Die Losliste lässt sich nach Losnummer oder Name durchsuchen und nach Status filtern. Ein gewähltes Los zeigt den Preis, das führende Gebot, Kontaktdaten und die Historie. Katalog-QR und Los-QR-Codes lassen sich über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
+- Die Auktionsleitung kann die Losliste nach Losnummer oder Name durchsuchen. Ein gewähltes Los zeigt den Preis, das führende Gebot, Kontaktdaten und die Historie. Katalog-QR und Los-QR-Codes lassen sich über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
+- Unter „Auktionsende festlegen“ Datum und Uhrzeit in deutscher Ortszeit speichern. Die voreingestellte Uhrzeit ist 18:30 Uhr. Das Ende gilt nach dem Speichern und kann bis zum Ablauf geändert werden. Der Katalog zeigt den gespeicherten Zeitpunkt an.
 - Gäste öffnen den Katalog oder ein Los, sehen Startpreis/Höchstgebot und bieten mit Namen, Telefonnummer und verbindlicher Bestätigung. Sie erhalten eine Gebotsnummer. Die Leitung sieht Kontaktdaten; öffentlich erscheinen ausschließlich Losdaten und Beträge.
 - Analoge Gebote über „Gebot vor Ort“ eintragen. Die Zustimmung der bietenden Person muss tatsächlich vorliegen. Falsche Einträge über „Korrigieren“ mit Begründung stornieren und ggf. atomar durch ein neues verbindliches analoges Gebot ersetzen. Alte Einträge bleiben im Protokoll.
-- „Zuschlag erteilen“ schließt das Los. Falls in der Zwischenzeit ein neues Höchstgebot eingeht, wird der Zuschlag verweigert und muss erneut bestätigt werden. Über „Pausieren“ lassen sich Online-Gebote unterbrechen. Gebote vor Ort bleiben möglich. Wiederöffnen nur, wenn der bereits erteilte Zuschlag wirksam geklärt wurde.
-- Am Ende „Zuschläge CSV“ herunterladen. Die Liste enthält die Käufer, Telefonnummern und Preise aller geschlossenen Lose mit gültigem Höchstgebot. Zahlung und Abholung erfolgen vor Ort.
+- Über „Pausieren“ lassen sich Online-Gebote bis zum gemeinsamen Ende unterbrechen. Gebote vor Ort bleiben bis zur Endzeit möglich. Zum gemeinsamen Ende schließt der Server alle offenen Lose und sperrt Online- und Vor-Ort-Gebote. Geschlossene Lose sind im Katalog als beendet markiert.
+- Nach Ablauf erscheint die „Zuschlagsliste“ in der Auktionsleitung. Sie enthält Name, Telefonnummer und Preis des jeweils höchsten gültigen Gebots pro Los und lässt sich als CSV herunterladen. Zahlung und Abholung erfolgen vor Ort.
 
 ## Bewusste Entscheidungen und Grenzen
 
-- Mindeststeigerung: 1 EUR; erstes Gebot mindestens Startpreis. Keine automatische Schlusszeit: Auktionsleitung erteilt den Zuschlag. Beträge werden in ganzen Cent gespeichert, Gebote und Zuschläge in SQLite-Transaktionen serialisiert. Identische Wiederholungsanfragen sind idempotent.
+- Mindeststeigerung: 1 EUR; erstes Gebot mindestens Startpreis. Beträge werden in ganzen Cent gespeichert. Gebote und das gemeinsame Auktionsende werden in SQLite-Transaktionen serialisiert. Identische Wiederholungsanfragen sind idempotent.
 - Ein gemeinsamer, passwortgeschützter Admin-Zugang (HTTP Basic Auth); keine individuellen Mitarbeiterkonten, keine SMS-/Telefonnummernverifikation. Missbräuchliche oder erfundene Gebote sind trotzdem möglich. Unstimmigkeiten vor Zuschlag klären. Gebotsdaten sind nicht öffentlich.
 - Keine Rechtsprüfung: Der Datenschutz- und Teilnahmehinweis ist ein Entwurf, der vor Freigabe mit dem tatsächlichen Veranstalter, Hosting, Löschfrist, Kontakt, Teilnahmeberechtigung und weiteren Bedingungen abzugleichen ist. Bei Verbraucherverträgen ggf. weitere Informationspflichten prüfen. Minderjährige und deren Teilnahme gesondert klären. Eine Checkbox allein garantiert keinen durchsetzbaren Vertrag. Keine Kartenzahlung, kein Versand, keine Benachrichtigungs-SMS.
 - Keine automatische Löschroutine. Nach Abwicklung Datenbank und Backups entsprechend der tatsächlichen Löschfrist entfernen bzw. zulässige Aufbewahrung getrennt regeln. CSV enthält personenbezogene Daten und muss geschützt werden. IP-Drosselungsdaten werden bei weiteren Geboten bereinigt; Zugriffsdaten im Proxy ebenfalls auf erforderliches Maß beschränken.
@@ -95,4 +96,4 @@ python -m unittest -v test_auction
 node --check app.js
 ```
 
-Die vier API-Testgruppen prüfen Admin-Schutz und Foto/QR, Verbindlichkeit und konkurrierende Gebote, idempotente Wiederholung, Datenschutz des öffentlichen API, analoge Korrektur, veraltete Zuschläge, Export, Pause und CSRF-Schutz.
+Die API-Tests prüfen unter anderem Admin-Schutz, Fotos und QR-Codes, konkurrierende Gebote, das gemeinsame Ende mit Zuschlägen, die Demo-Freigabe, CSV-Export sowie Pause und CSRF-Schutz.
