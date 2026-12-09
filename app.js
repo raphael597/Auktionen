@@ -10,6 +10,7 @@ const isAdmin = location.pathname === '/admin';
 const lotId = Number(location.pathname.split('/')[2]) || 0;
 const maxPhotos = 8;
 const maxPhotoBytes = 8_000_000;
+const plannedLots = 5;
 
 const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const shortTime = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
@@ -60,7 +61,6 @@ if (isAdmin) {
   document.body.classList.add('admin');
   $('#catalog-link').hidden = false;
   $('#catalog-link').insertAdjacentHTML('beforeend', icon('arrow'));
-  $('#admin-link').hidden = true;
 }
 
 async function api(url, payload) {
@@ -166,14 +166,15 @@ function renderCatalog() {
   setView('catalog', `
     <section class="hero" aria-labelledby="catalog-title">
       <div class="hero-body">
-        <h1 id="catalog-title">Weihnachtsbaum&shy;auktion</h1>
-        <p>Wähle deinen Weihnachtsbaum und biete direkt mit dem Handy.</p>
-        <a class="button button--white" href="#lose">Bäume ansehen ${icon('arrow')}</a>
+        <h1 id="catalog-title"><span>Fünf</span> Weihnachtsbäume</h1>
+        <p>Wir versteigern jeden Baum als eigenes Los. Wähle deinen Favoriten und biete direkt mit dem Handy.</p>
+        <a class="button button--primary" href="#lose">Zu den Losen ${icon('down')}</a>
       </div>
+      <img class="hero-photo" src="/assets/auction-hero.webp" alt="" width="2172" height="724" fetchpriority="high">
     </section>
     <section id="lose" class="catalog" aria-labelledby="lots-heading">
       <div class="section-head">
-        <div><h2 id="lots-heading">Die Weihnachtsbäume</h2><p id="public-count" class="muted"></p></div>
+        <div><h2 id="lots-heading">Die Lose</h2><p id="public-count" class="muted" role="status"></p></div>
         <div class="filters" role="group" aria-label="Lose filtern">${filters()}</div>
       </div>
       <p class="notice notice--warning" id="public-paused" hidden>Online-Gebote sind vorübergehend pausiert. Gebote vor Ort sind weiterhin möglich.</p>
@@ -184,7 +185,12 @@ function renderCatalog() {
 
 function renderCatalogLots() {
   const lots = visibleLots();
-  $('#public-count').textContent = countLabel(lots.length);
+  const total = data.trees.length;
+  const count = $('#public-count');
+  const label = filter !== 'all' ? `${countLabel(lots.length)} in dieser Ansicht`
+    : total < plannedLots ? `${total} von ${plannedLots} Losen veröffentlicht`
+    : `${countLabel(total)} veröffentlicht`;
+  if (count.textContent !== label) count.textContent = label;
   $('#public-paused').hidden = !data.paused;
   const grid = $('#catalog-grid');
   const focused = document.activeElement?.closest('[data-lot-link]')?.dataset.lotLink;
