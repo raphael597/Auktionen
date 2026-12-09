@@ -11,10 +11,18 @@ const lotId = Number(location.pathname.split('/')[2]) || 0;
 const maxPhotos = 8;
 const maxPhotoBytes = 8_000_000;
 const plannedLots = 5;
+const auctionZone = 'Europe/Berlin';
 
 const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const shortTime = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
 const dateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+const auctionDateTime = new Intl.DateTimeFormat('de-DE', {
+  dateStyle: 'long', timeStyle: 'short', timeZone: auctionZone,
+});
+const auctionDateParts = new Intl.DateTimeFormat('en-GB', {
+  timeZone: auctionZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 const euro = cents => money.format(cents / 100);
 const inputEuro = cents => (cents / 100).toFixed(2).replace('.', ',');
 const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -45,7 +53,6 @@ let reading;
 let saving = false;
 let view = '';
 let signature = '';
-let filter = 'all';
 let search = '';
 let selectedId;
 let mobileDetail = false;
@@ -139,18 +146,22 @@ function showEmpty(title, description, action = '') {
   return `<div class="empty"><span class="empty-icon">${icon('tree')}</span>
     <h3>${title}</h3><p>${description}</p>${action}</div>`;
 }
-function filters() {
-  const options = [['all', 'Alle Lose'], ['open', 'Offen'], ['closed', 'Beendet']];
-  return options.map(([key, title]) =>
-    `<button type="button" class="filter" data-action="filter" data-filter="${key}"
-      aria-pressed="${filter === key}">${title}</button>`).join('');
-}
 function visibleLots() {
   const query = search.trim().toLocaleLowerCase('de');
   return data.trees.filter(lot => {
     const title = `${lot.title} Los ${lot.id} ${displayId(lot.id)}`.toLocaleLowerCase('de');
-    return (filter === 'all' || lot.status === filter) && title.includes(query);
+    return title.includes(query);
   });
+}
+function deadlineText() {
+  if (!data.closes_at) return '';
+  const date = auctionDateTime.format(new Date(data.closes_at));
+  return `${data.closed_at ? 'Auktion beendet' : 'Gebote bis'} · ${date} Uhr`;
+}
+function showDeadlineText(element) {
+  const text = deadlineText();
+  element.hidden = !text;
+  if (element.textContent !== text) element.textContent = text;
 }
 function countLabel(count) {
   return `${count} ${count === 1 ? 'Los' : 'Lose'}`;
@@ -177,7 +188,7 @@ function renderCatalog() {
     <section id="lose" class="catalog" aria-labelledby="lots-heading">
       <div class="section-head">
         <div><h2 id="lots-heading">Die Lose</h2><p id="public-count" class="muted" role="status"></p></div>
-        <div class="filters" role="group" aria-label="Lose filtern">${filters()}</div>
+        <p id="catalog-deadline" class="deadline-note" role="status" hidden></p>
       </div>
       <p class="notice notice--warning" id="public-paused" hidden>Online-Gebote sind vorübergehend pausiert. Gebote vor Ort sind weiterhin möglich.</p>
       <div id="catalog-grid" class="catalog-grid"></div>
@@ -186,18 +197,21 @@ function renderCatalog() {
 }
 
 function renderCatalogLots() {
-  const lots = visibleLots();
+  const lots = data.trees;
   const total = data.trees.length;
   const count = $('#public-count');
-  const label = filter !== 'all' ? `${countLabel(lots.length)} in dieser Ansicht`
-    : total < plannedLots ? `${total} von ${plannedLots} Losen veröffentlicht`
+  const label = total < plannedLots ? `${total} von ${plannedLots} Losen veröffentlicht`
     : `${countLabel(total)} veröffentlicht`;
   if (count.textContent !== label) count.textContent = label;
-  $('#public-paused').hidden = !data.paused;
+  showDeadlineText($('#catalog-deadline'));
+  $('#public-paused').hidden = !data.paused || Boolean(data.closed_at);
   const grid = $('#catalog-grid');
   const focused = document.activeElement?.closest('[data-lot-link]')?.dataset.lotLink;
-  grid.innerHTML = lots.map(lot => `
-    <a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}">
+  grid.innerHTML = lots.map(lot => {
+    const open = lot.status === 'open';
+    const card = open ? `a class="lot-card" data-lot-link="${lot.id}" href="/baum/${lot.id}"`
+      : 'article class="lot-card lot-card--closed"';
+    return `<${card}>
       <div class="lot-media">${lotImage(lot)}</div>
       <div class="lot-body">
         <div class="lot-meta"><span class="lot-number">Los ${displayId(lot.id)}</span>${badge(lot)}</div>
@@ -205,12 +219,11 @@ function renderCatalogLots() {
         <p class="lot-desc">${escape(lot.description)}</p>
         <div class="lot-footer">
           <div><span class="price-label">${priceLabel(lot)}</span><strong>${price(lot)}</strong></div>
-          <span class="lot-arrow" aria-hidden="true">${icon('arrow')}</span>
+          ${open ? `<span class="lot-arrow" aria-hidden="true">${icon('arrow')}</span>` : ''}
         </div>
       </div>
-    </a>`).join('') || (data.trees.length
-      ? showEmpty('Keine Lose in dieser Ansicht', 'Wähle einen anderen Filter.')
-      : showEmpty('Noch keine Bäume eingestellt', 'Sobald Lose verfügbar sind, findest du sie hier.'));
+    </${open ? 'a' : 'article'}>`;
+  }).join('') || showEmpty('Noch keine Bäume eingestellt', 'Sobald Lose verfügbar sind, findest du sie hier.');
   if (focused) grid.querySelector(`[data-lot-link="${focused}"]`)?.focus({ preventScroll: true });
 }
 
@@ -235,6 +248,7 @@ function renderDetail() {
           <p class="muted" id="detail-minimum"></p>
           <button type="button" class="button button--primary detail-bid" data-action="bid">Gebot abgeben ${icon('arrow')}</button>
         </div>
+        <p class="deadline-note detail-deadline" id="detail-deadline" role="status" hidden></p>
         <p class="detail-note">Der Zuschlag erfolgt durch die Auktionsleitung. Bezahlt wird vor Ort.</p>
       </section>
     </div>
@@ -262,6 +276,8 @@ function renderDetail() {
     ? (lot.highest === null ? 'Ohne Zuschlag beendet.' : 'Der Zuschlag wurde erteilt.')
     : lot.paused ? 'Online-Gebote sind vorübergehend pausiert.' : `Nächstes Mindestgebot ${euro(lot.minimum)}`;
   $('.detail-note').hidden = demo;
+  showDeadlineText($('#detail-deadline'));
+  if (demo) $('#detail-deadline').hidden = true;
   $('.detail-bid').hidden = !bidding;
   $('#mobile-bid').hidden = !bidding;
   $('#mobile-minimum').textContent = euro(lot.minimum);
@@ -330,8 +346,12 @@ function renderAdmin() {
   setView('admin', `
     <section class="desk-heading" aria-labelledby="desk-title">
       <div><h1 id="desk-title">Auktionsleitung</h1><p class="muted" id="admin-summary"></p></div>
-      <button class="button button--primary" type="button" data-action="new">${icon('plus')} Los anlegen</button>
+      <button class="button button--primary" type="button" data-action="new" id="create-lot">${icon('plus')} Los anlegen</button>
     </section>
+    <div class="desk-deadline">
+      <div><strong>Gemeinsames Auktionsende</strong><p id="admin-deadline" class="muted" role="status"></p></div>
+      <button class="button button--secondary" type="button" data-action="deadline" id="edit-deadline"></button>
+    </div>
     <section class="desk-tools" aria-label="Auktion verwalten">
       <div class="desk-current">
         <span id="admin-bidding" class="status"></span>
@@ -341,15 +361,21 @@ function renderAdmin() {
         <button class="button button--secondary" type="button" data-action="demo" id="create-demo">Demo-Los anlegen</button>
         <a class="button button--secondary" id="view-demo" hidden>Demo ansehen ${icon('arrow')}</a>
         <button class="button button--secondary" type="button" data-action="qr" data-id="0">${icon('qr')} Katalog-QR</button>
-        <a class="button button--secondary" href="/api/admin/export">${icon('download')} Zuschläge CSV</a>
+        <a class="button button--secondary" href="/api/admin/export" id="early-export">${icon('download')} Zuschläge CSV</a>
         <button class="button button--secondary" type="button" data-action="audit">Protokoll</button>
       </div>
+    </section>
+    <section class="results" id="auction-results" aria-labelledby="results-title" hidden>
+      <div class="section-head">
+        <h2 id="results-title">Zuschlagsliste</h2>
+        <a class="button button--secondary" href="/api/admin/export">${icon('download')} CSV herunterladen</a>
+      </div>
+      <div id="winner-list"></div>
     </section>
     <section class="desk" id="desk" aria-label="Lose verwalten">
       <aside class="desk-list" aria-labelledby="desk-list-title">
         <h2 id="desk-list-title">Lose <span id="admin-count"></span></h2>
         <label class="search">${icon('search')}<input id="lot-search" type="search" aria-label="Los suchen" placeholder="Los suchen" autocomplete="off"></label>
-        <div class="filters" role="group" aria-label="Lose filtern">${filters()}</div>
         <div id="admin-list"></div>
       </aside>
       <div class="desk-detail" id="desk-detail"></div>
@@ -364,11 +390,34 @@ function renderAdmin() {
   $('#create-demo').hidden = Boolean(demo);
   $('#view-demo').hidden = !demo;
   if (demo) $('#view-demo').href = `/baum/${demo.id}`;
+  const finished = Boolean(data.closed_at);
+  const deadline = $('#admin-deadline');
+  const endText = deadlineText() || 'Noch keine Endzeit festgelegt';
+  if (deadline.textContent !== endText) deadline.textContent = endText;
+  $('#edit-deadline').textContent = data.closes_at ? 'Auktionsende ändern' : 'Auktionsende festlegen';
+  $('#edit-deadline').hidden = finished;
+  $('#create-lot').hidden = finished;
+  $('#early-export').hidden = finished;
   const bidding = $('#admin-bidding');
-  bidding.className = `status status--${data.paused ? 'paused' : 'open'}`;
-  bidding.textContent = data.paused ? 'Online-Gebote pausiert' : 'Online-Gebote offen';
+  bidding.className = `status status--${finished ? 'closed' : data.paused ? 'paused' : 'open'}`;
+  bidding.textContent = finished ? 'Auktion beendet' : data.paused ? 'Online-Gebote pausiert' : 'Online-Gebote offen';
+  $('#pause-button').hidden = finished;
   $('#pause-button').textContent = data.paused ? 'Freigeben' : 'Pausieren';
+  renderWinners(closedLots);
   renderAdminLots();
+}
+function renderWinners(closedLots) {
+  $('#auction-results').hidden = !data.closed_at;
+  if (!data.closed_at) return;
+  const awards = closedLots.filter(lot => lot.winner);
+  $('#winner-list').innerHTML = awards.length
+    ? `<ul class="winner-list">${awards.map(lot => `
+      <li class="winner-row">
+        <div><small>Los ${displayId(lot.id)}</small><strong>${escape(lot.title)}</strong></div>
+        <div><strong>${escape(lot.winner.name)}</strong><a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a></div>
+        <strong class="winner-amount">${euro(lot.winner.amount)}</strong>
+      </li>`).join('')}</ul>`
+    : '<p class="muted">Es gab keine gültigen Gebote.</p>';
 }
 function renderAdminLots() {
   const lots = visibleLots();
@@ -393,9 +442,9 @@ function renderAdminLot(lot) {
   const focused = panel.contains(document.activeElement) ? document.activeElement.dataset : {};
   if (!lot) {
     panel.innerHTML = data.trees.length
-      ? showEmpty('Kein Los ausgewählt', 'Passe die Suche oder den Filter an.')
+      ? showEmpty('Kein Los ausgewählt', 'Passe die Suche an.')
       : showEmpty('Das erste Los anlegen', 'Erfasse Name, Startpreis und optional ein Foto.',
-          `<button class="button button--secondary" type="button" data-action="new">${icon('plus')} Los anlegen</button>`);
+          data.closed_at ? '' : `<button class="button button--secondary" type="button" data-action="new">${icon('plus')} Los anlegen</button>`);
     return;
   }
   const closed = lot.status === 'closed';
@@ -419,13 +468,7 @@ function renderAdminLot(lot) {
           <a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a>`
         : `<span class="muted">${demo ? 'Zur Vorführung' : 'Noch kein Gebot'}</span>`}</div>
     </div>
-    <div class="desk-actions">
-      ${demo ? `<button class="button button--primary" type="button" data-action="publish" data-id="${lot.id}">Als Live-Los veröffentlichen</button>
-          <a class="button button--secondary" href="/baum/${lot.id}">Demo ansehen ${icon('arrow')}</a>`
-        : closed ? `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`
-        : `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>
-          <button class="button button--secondary" type="button" data-action="close" data-id="${lot.id}">${lot.winner ? 'Zuschlag erteilen' : 'Los beenden'}</button>`}
-    </div>
+    <div class="desk-actions">${lotActions(lot)}</div>
     <section class="history" aria-label="Gebotshistorie" ${demo ? 'hidden' : ''}>
       <h3>Gebotshistorie <span>${bids.length}</span></h3>
       ${bids.length ? `<ul class="bids">${bids.map(bid => bidRow(bid, lot)).join('')}</ul>`
@@ -436,6 +479,17 @@ function renderAdminLot(lot) {
     Array.from(buttons).find(button => button.dataset.action === focused.action && button.dataset.id === focused.id)
       ?.focus({ preventScroll: true });
   }
+}
+function lotActions(lot) {
+  if (lot.status === 'demo') {
+    const publish = data.closed_at ? '' : `<button class="button button--primary" type="button" data-action="publish" data-id="${lot.id}">Als Live-Los veröffentlichen</button>`;
+    return `${publish}<a class="button button--secondary" href="/baum/${lot.id}">Demo ansehen ${icon('arrow')}</a>`;
+  }
+  if (lot.status === 'closed') {
+    return data.closes_at ? '' : `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`;
+  }
+  const close = data.closes_at ? '' : `<button class="button button--secondary" type="button" data-action="close" data-id="${lot.id}">${lot.winner ? 'Zuschlag erteilen' : 'Los beenden'}</button>`;
+  return `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>${close}`;
 }
 function bidRow(bid, lot) {
   const leading = lot.winner?.id === bid.id;
@@ -494,6 +548,27 @@ function confirmAction(title, text, label, url, payload, success, danger = false
 }
 function inputLabel(text, input) {
   return `<label class="field"><span>${text}</span>${input}</label>`;
+}
+function auctionDateFields(instant) {
+  const fields = Object.fromEntries(auctionDateParts.formatToParts(instant).map(part => [part.type, part.value]));
+  return { date: `${fields.year}-${fields.month}-${fields.day}`, time: `${fields.hour}:${fields.minute}` };
+}
+function editDeadline() {
+  const today = auctionDateFields(new Date()).date;
+  const value = data.closes_at ? auctionDateFields(new Date(data.closes_at)) : { date: today, time: '18:30' };
+  showModal('Gemeinsames Auktionsende', `<p class="modal-description">
+    Zur gewählten deutschen Ortszeit enden alle offenen Lose und die Zuschlagsliste wird erstellt.</p>
+    <form class="stack-form" id="deadline-form">
+      ${inputLabel('Datum', `<input type="date" name="date" min="${today}" value="${value.date}" required>`)}
+      ${inputLabel('Uhrzeit (deutsche Zeit)', `<input type="time" name="time" value="${value.time}" required>`)}
+      ${formMessage()}
+      <button class="button button--primary form-submit" type="submit">Auktionsende speichern</button>
+    </form>`);
+  bindForm($('#deadline-form'), async fields => {
+    await api('/api/admin/deadline', Object.fromEntries(fields));
+    modal.close();
+    toast('Auktionsende gespeichert.');
+  });
 }
 function consentLabel(text, required = true) {
   return `<label class="consent"><input type="checkbox" name="consent" ${required ? 'required' : ''}>
@@ -685,10 +760,8 @@ function editLot(lot) {
     if (lot) payload.id = lot.id;
     const result = await api('/api/admin/tree', payload);
     if (!lot) {
-      filter = 'all';
       search = '';
       $('#lot-search').value = '';
-      main.querySelectorAll('[data-filter]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.filter === filter)));
       selectedId = result.id;
     }
     modal.close();
@@ -784,6 +857,9 @@ function adminAction(button) {
     case 'edit':
       editLot(lot);
       break;
+    case 'deadline':
+      editDeadline();
+      break;
     case 'demo':
       addDemo(button);
       break;
@@ -836,13 +912,6 @@ function adminAction(button) {
 main.addEventListener('click', event => {
   const button = event.target.closest('[data-action]');
   if (!button || !data) return;
-  if (button.dataset.action === 'filter') {
-    filter = button.dataset.filter;
-    main.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-    if (isAdmin) renderAdminLots();
-    else renderCatalogLots();
-    return;
-  }
   if (isAdmin) adminAction(button);
   else if (button.dataset.action === 'bid') {
     const lot = data.trees.find(item => item.id === lotId);

@@ -1,10 +1,12 @@
 import os, tempfile, unittest, base64, io, uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from unittest.mock import patch
 from PIL import Image
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
 os.environ.update(DATA_DIR=TMP.name,ADMIN_PASSWORD='test-only-password-1234567',PUBLIC_URL='https://auction.example.org')
-from app import app, public_location
+from app import app, db, public_location
 class AuctionTests(unittest.TestCase):
     def setUp(self):
         self.client=TestClient(app); self.auth=('admin',os.environ['ADMIN_PASSWORD']); self.headers={'X-Auction-Request':'1'}
@@ -135,4 +137,58 @@ class AuctionTests(unittest.TestCase):
         )
         self.assertEqual(primary, 'https://zweit.example.org')
         self.assertEqual(public_location('http://127.0.0.1:8000', '', '')[0], 'http://127.0.0.1:8000')
+
+    def test_deadline_closes_all_lots_and_preserves_winners(self):
+        second = self.post('/api/admin/tree', {'title': 'Zweites Los', 'start': '10'}, True).json()['id']
+        empty = self.post('/api/admin/tree', {'title': 'Ohne Gebot', 'start': '10'}, True).json()['id']
+        demo_id = self.post('/api/admin/demo', {}, True).json()['id']
+        deadline_path = '/api/admin/deadline'
+        schedule = {'date': '2026-12-09', 'time': '18:30'}
+        first_bid = {**self.payload('10'), 'name': 'Unterlegen'}
+        highest = {**self.payload('21'), 'name': 'Gewinner Eins'}
+        analog = {**self.payload('15'), 'name': 'Gewinner Zwei'}
+
+        with patch('app.utc_now', return_value=datetime(2026, 12, 9, 17, tzinfo=timezone.utc)) as clock:
+            try:
+                self.assertEqual(self.post(deadline_path, schedule).status_code, 401)
+                self.assertEqual(self.post(deadline_path, {'date': '2027-03-28', 'time': '02:30'}, True).status_code, 400)
+                self.assertEqual(self.post(deadline_path, {**schedule, 'time': '18:50'}, True).status_code, 200)
+                response = self.post(deadline_path, schedule, True)
+                self.assertEqual(response.json(), {'closes_at': '2026-12-09T17:30:00+00:00'})
+                self.assertEqual(self.post(f'/api/admin/status/{empty}', {'action': 'closed', 'expected_winner': None}, True).status_code, 409)
+
+                self.assertEqual(self.post(f'/api/bid/{self.id}', first_bid).status_code, 200)
+                clock.return_value = datetime(2026, 12, 9, 17, 29, 59, tzinfo=timezone.utc)
+                accepted = self.post(f'/api/bid/{self.id}', highest)
+                self.assertEqual(accepted.status_code, 200)
+                self.assertEqual(self.post(f'/api/admin/bid/{second}', analog, True).status_code, 200)
+
+                clock.return_value = datetime(2026, 12, 9, 17, 30, tzinfo=timezone.utc)
+                self.assertEqual(self.post(f'/api/bid/{self.id}', self.payload('30')).status_code, 409)
+                self.assertEqual(self.post(f'/api/admin/bid/{second}', self.payload('30'), True).status_code, 409)
+                self.assertEqual(self.post(f'/api/bid/{self.id}', highest).json(), accepted.json())
+                self.assertEqual(self.post(deadline_path, {**schedule, 'time': '18:50'}, True).status_code, 409)
+                self.assertEqual(self.post(f'/api/admin/void/{accepted.json()["id"]}', {'reason': 'Test'}, True).status_code, 409)
+
+                view = self.client.get('/api/admin', auth=self.auth).json()
+                self.assertEqual(view['closed_at'], view['closes_at'])
+                lots = {lot['id']: lot for lot in view['trees']}
+                self.assertEqual([lots[item]['status'] for item in (self.id, second, empty)], ['closed'] * 3)
+                self.assertEqual(lots[demo_id]['status'], 'demo')
+                self.assertIsNone(lots[empty]['winner'])
+                self.assertEqual(lots[self.id]['winner']['name'], 'Gewinner Eins')
+                self.assertEqual(lots[second]['winner']['name'], 'Gewinner Zwei')
+                self.assertEqual(self.post(f'/api/admin/status/{self.id}', {'action': 'open'}, True).status_code, 409)
+
+                csv = self.client.get('/api/admin/export', auth=self.auth).text
+                self.assertIn("Gewinner Eins;'+4912345678;21,00", csv)
+                self.assertIn('Gewinner Zwei', csv)
+                self.assertNotIn('Unterlegen', csv)
+                public = self.client.get('/api/trees').text
+                self.assertNotIn('Gewinner Eins', public)
+                log = self.client.get('/api/admin', auth=self.auth).json()['audit']
+                self.assertEqual(sum(event['action'] == 'Auktion beendet' for event in log), 1)
+            finally:
+                with db(True) as c:
+                    c.execute("DELETE FROM settings WHERE key IN ('closes_at','closed_at')")
 if __name__=='__main__': unittest.main()

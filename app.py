@@ -1,9 +1,11 @@
 import os, io, re, sqlite3, secrets, hmac, time, base64, logging
+import asyncio
 from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from PIL import Image, ImageOps
@@ -58,7 +60,8 @@ PUBLIC, PUBLIC_ORIGINS = public_location(
 TERMS='Ich gebe ein verbindliches Gebot ab und verpflichte mich, den gebotenen Betrag zu bezahlen, wenn ich den Zuschlag erhalte.'
 Image.MAX_IMAGE_PIXELS=20_000_000
 MAX_PHOTOS = 8
-app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+AUCTION_ZONE = ZoneInfo('Europe/Berlin')
+
 @contextmanager
 def db(write=False):
     c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row
@@ -80,7 +83,8 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     INSERT OR IGNORE INTO settings VALUES('paused','0');
     CREATE TABLE IF NOT EXISTS limits(client TEXT PRIMARY KEY,minute INTEGER NOT NULL,count INTEGER NOT NULL);''')
-def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
+def utc_now(): return datetime.now(timezone.utc)
+def now(): return utc_now().isoformat(timespec='seconds')
 def audit(c,action,tree=None,detail=''): c.execute('INSERT INTO audit(created,action,tree,detail) VALUES(?,?,?,?)',(now(),action,tree,detail))
 def fail(code,msg): raise HTTPException(code,msg)
 def tree(c,id):
@@ -98,6 +102,52 @@ def amount(v):
 def clean(v,n,required=True):
     if not isinstance(v,str) or len(v.strip())>n or (required and not v.strip()): fail(400,'Ungültige Eingabe.')
     return v.strip()
+
+def auction_timing(c):
+    settings = dict(c.execute("SELECT key,value FROM settings WHERE key IN ('closes_at','closed_at')"))
+    return {'closes_at': settings.get('closes_at'), 'closed_at': settings.get('closed_at')}
+
+def deadline_passed(timing, instant):
+    deadline = timing['closes_at']
+    return deadline is not None and instant >= datetime.fromisoformat(deadline)
+
+def require_running(timing, instant):
+    if timing['closed_at'] or deadline_passed(timing, instant):
+        fail(409, 'Die Auktion ist beendet.')
+
+def close_due_auction():
+    with db() as c:
+        timing = auction_timing(c)
+    if timing['closed_at'] or not deadline_passed(timing, utc_now()):
+        return
+    with db(True) as c:
+        timing = auction_timing(c)
+        if timing['closed_at'] or not deadline_passed(timing, utc_now()):
+            return
+        closed = c.execute("UPDATE trees SET status='closed' WHERE status='open'").rowcount
+        c.execute("INSERT INTO settings(key,value) VALUES('closed_at',?)", (timing['closes_at'],))
+        audit(c, 'Auktion beendet', detail=f'{closed} offene Lose geschlossen')
+
+async def close_auction_on_schedule():
+    while True:
+        try:
+            await asyncio.to_thread(close_due_auction)
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception('Das Auktionsende konnte nicht gespeichert werden.')
+        await asyncio.sleep(1)
+
+@asynccontextmanager
+async def lifespan(_app):
+    job = asyncio.create_task(close_auction_on_schedule())
+    try:
+        yield
+    finally:
+        job.cancel()
+        with suppress(asyncio.CancelledError):
+            await job
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
 def auth(r:Request):
     try:
         a=r.headers.get('authorization',''); kind,encoded=a.split(' ',1)
@@ -154,10 +204,39 @@ def assets(name:str):
     fail(404, 'Nicht gefunden')
 @app.get('/api/trees')
 def public_data(include_demo: bool = False):
-    with db() as c: return {'trees':rows(c, include_demo=include_demo),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT}
+    close_due_auction()
+    with db() as c:
+        c.execute('BEGIN')
+        return {'trees':rows(c, include_demo=include_demo),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT, **auction_timing(c)}
 @app.get('/api/admin')
 def admin_data(_=Depends(auth)):
-    with db() as c: return {'trees':rows(c,True),'paused':paused(c),'public_url':PUBLIC,'audit':[dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')]}
+    close_due_auction()
+    with db() as c:
+        c.execute('BEGIN')
+        return {'trees':rows(c,True),'paused':paused(c),'public_url':PUBLIC,'audit':[dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')], **auction_timing(c)}
+
+@app.post('/api/admin/deadline')
+def save_deadline(p: dict, _=Depends(auth)):
+    date, time_of_day = p.get('date'), p.get('time')
+    if not isinstance(date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+        fail(400, 'Bitte ein gültiges Datum wählen.')
+    if not isinstance(time_of_day, str) or not re.fullmatch(r'\d{2}:\d{2}', time_of_day):
+        fail(400, 'Bitte eine gültige Uhrzeit wählen.')
+    try:
+        local = datetime.fromisoformat(f'{date}T{time_of_day}').replace(tzinfo=AUCTION_ZONE)
+        deadline = local.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        fail(400, 'Bitte ein gültiges Datum und eine gültige Uhrzeit wählen.')
+    if local.utcoffset() != local.replace(fold=1).utcoffset():
+        fail(400, 'Bitte eine eindeutige Uhrzeit außerhalb der Zeitumstellung wählen.')
+    with db(True) as c:
+        instant = utc_now()
+        require_running(auction_timing(c), instant)
+        if deadline <= instant:
+            fail(400, 'Das Auktionsende muss in der Zukunft liegen.')
+        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('closes_at',?)", (deadline.isoformat(),))
+        audit(c, 'Auktionsende festgelegt', detail=local.strftime('%d.%m.%Y um %H:%M Uhr'))
+    return {'closes_at': deadline.isoformat()}
 @app.get('/photo/{id}')
 def photo(id:int):
     with db() as c:
@@ -266,6 +345,7 @@ def save_tree(p:dict,_=Depends(auth)):
                     photo = None
             c.execute('UPDATE trees SET title=?,description=?,start=?,photo=COALESCE(?,photo) WHERE id=?',(title,description,start,photo,id)); audit(c,'Baum bearbeitet',id)
         else:
+            require_running(auction_timing(c), utc_now())
             id=c.execute('INSERT INTO trees(title,description,start,photo) VALUES(?,?,?,?)',(title,description,start,photo)).lastrowid; audit(c,'Baum angelegt',id)
         if gallery is not None:
             save_gallery(c,id,legacy_photo,*gallery)
@@ -281,7 +361,10 @@ def add_bid(c,id,p,source):
     if t['status']!='open' or (source=='online' and paused(c)): fail(409,'Auktion ist geschlossen oder pausiert.')
     w=winner(c,id); minimum=w['amount']+100 if w else t['start']
     if a<minimum: fail(409,f'Gebot zu niedrig. Mindestgebot: {minimum/100:.2f} €'.replace('.',','))
-    bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,now(),TERMS,rid)).lastrowid
+    timing = auction_timing(c)
+    received_at = utc_now()
+    require_running(timing, received_at)
+    bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,received_at.isoformat(timespec='seconds'),TERMS,rid)).lastrowid
     audit(c,'Gebot '+source,id,str(bid)); return {'id':bid,'amount':a,'void':False}
 @app.post('/api/bid/{id}')
 def bid(id:int,p:dict,r:Request):
@@ -298,6 +381,7 @@ def manual(id:int,p:dict,_=Depends(auth)):
 def void(id:int,p:dict,_=Depends(auth)):
     reason=clean(p.get('reason'),300)
     with db(True) as c:
+        require_running(auction_timing(c), utc_now())
         b=c.execute('SELECT * FROM bids WHERE id=?',(id,)).fetchone()
         if not b or b['void']: fail(409,'Gebot fehlt oder bereits storniert.')
         if tree(c,b['tree'])['status']!='open': fail(409,'Geschlossene Auktion zuerst wieder öffnen.')
@@ -310,6 +394,8 @@ def status(id:int,p:dict,_=Depends(auth)):
     action=p.get('action')
     if action not in ('open', 'closed', 'publish'): fail(400,'Ungültiger Status')
     with db(True) as c:
+        timing = auction_timing(c)
+        require_running(timing, utc_now())
         t=tree(c,id)
         if action == 'publish':
             if t['status'] != 'demo':
@@ -319,6 +405,8 @@ def status(id:int,p:dict,_=Depends(auth)):
             return {'ok': True}
         if t['status'] == 'demo':
             fail(409, 'Das Demo-Los dient zur Ansicht.')
+        if timing['closes_at']:
+            fail(409, 'Die Lose werden zum gemeinsamen Auktionsende geschlossen.')
         if action=='closed' and 'expected_winner' not in p: fail(400,'Aktuellen Zuschlag bestätigen.')
         w=winner(c,id)
         if action=='closed' and p['expected_winner']!=(w['id'] if w else None): fail(409,'Neues Gebot eingegangen! Bitte aktuellen Zuschlag erneut prüfen.')
@@ -327,7 +415,10 @@ def status(id:int,p:dict,_=Depends(auth)):
 @app.post('/api/admin/pause')
 def pause(p:dict,_=Depends(auth)):
     if type(p.get('paused')) is not bool: fail(400,'Ungültiger Status')
-    with db(True) as c: c.execute("UPDATE settings SET value=? WHERE key='paused'",('1' if p['paused'] else '0',)); audit(c,'Online pausiert' if p['paused'] else 'Online freigegeben')
+    with db(True) as c:
+        require_running(auction_timing(c), utc_now())
+        c.execute("UPDATE settings SET value=? WHERE key='paused'",('1' if p['paused'] else '0',))
+        audit(c,'Online pausiert' if p['paused'] else 'Online freigegeben')
     return {'ok':True}
 @app.get('/api/admin/export')
 def export(_=Depends(auth)):
@@ -335,7 +426,9 @@ def export(_=Depends(auth)):
     s=io.StringIO(); w=csv.writer(s,delimiter=';'); w.writerow(['Los','Baum','Status','Name','Telefon','EUR','Quelle','Zeit'])
     def safe(v):
         v=str(v); return "'"+v if v.lstrip().startswith(('=','+','-','@','\t','\r','\n')) else v
+    close_due_auction()
     with db() as c:
+        c.execute('BEGIN')
         for t in rows(c,True):
             b=t['winner'];
             if t['status']=='closed' and b: w.writerow([t['id'],safe(t['title']),t['status'],safe(b['name']),safe(b['phone']),f"{b['amount']/100:.2f}".replace('.',','),b['source'],b['created']])
