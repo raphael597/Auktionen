@@ -1,0 +1,53 @@
+import os, tempfile, unittest, base64, io, uuid
+from concurrent.futures import ThreadPoolExecutor
+from PIL import Image
+from fastapi.testclient import TestClient
+TMP=tempfile.TemporaryDirectory()
+os.environ.update(DATA_DIR=TMP.name,ADMIN_PASSWORD='test-only-password-1234567',PUBLIC_URL='https://auction.example.org')
+from app import app
+class AuctionTests(unittest.TestCase):
+    def setUp(self):
+        self.client=TestClient(app); self.auth=('admin',os.environ['ADMIN_PASSWORD']); self.headers={'X-Auction-Request':'1'}
+        b=io.BytesIO(); Image.new('RGB',(16,16),'green').save(b,'PNG')
+        response=self.post('/api/admin/tree',{'title':'Testbaum','description':'Test','start':'10,00','photo':'data:image/png;base64,'+base64.b64encode(b.getvalue()).decode()},True)
+        self.assertEqual(response.status_code,200,response.text); self.id=response.json()['id']
+    def post(self,path,p,admin=False): return self.client.post(path,json=p,headers=self.headers,auth=self.auth if admin else None)
+    def payload(self,v='10',consent=True): return {'name':'Test Bieter','phone':'+4912345678','amount':v,'consent':consent,'request_id':str(uuid.uuid4())}
+    def test_auth_and_photo(self):
+        self.assertEqual(self.client.get('/admin').status_code,401)
+        self.assertEqual(self.client.get('/api/admin').status_code,401)
+        self.assertEqual(self.client.get('/api/admin/export').status_code,401)
+        self.assertEqual(self.post('/api/admin/pause',{'paused':True}).status_code,401)
+        self.assertEqual(self.client.get('/photo/'+str(self.id)).headers['content-type'],'image/jpeg')
+        self.assertEqual(self.client.get('/qr/'+str(self.id),auth=self.auth).headers['content-type'],'image/png')
+    def test_binding_and_race(self):
+        path=f'/api/bid/{self.id}'
+        self.assertEqual(self.post(path,self.payload(consent=False)).status_code,400)
+        self.assertEqual(self.post(path,self.payload('9')).status_code,409)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results=list(pool.map(lambda _:self.post(path,self.payload()).status_code,range(8)))
+        self.assertEqual(results.count(200),1); self.assertEqual(results.count(409),7)
+        p=self.payload('11'); first=self.post(path,p); second=self.post(path,p)
+        self.assertEqual(first.json(),second.json()); self.assertEqual(first.status_code,200)
+        public=self.client.get('/api/trees').text
+        self.assertNotIn('Test Bieter',public); self.assertNotIn('+4912345678',public)
+    def test_close_correction_and_export(self):
+        path=f'/api/admin/bid/{self.id}'; first=self.post(path,self.payload('10'),True).json(); second=self.post(path,self.payload('15'),True).json()
+        close=f'/api/admin/status/{self.id}'
+        self.assertEqual(self.post(close,{'action':'closed','expected_winner':first['id']},True).status_code,409)
+        void=f"/api/admin/void/{second['id']}"
+        self.assertEqual(self.post(void,{'reason':'Tippfehler','replacement':self.payload('13')},True).status_code,200)
+        t=next(t for t in self.client.get('/api/admin',auth=self.auth).json()['trees'] if t['id']==self.id)
+        self.assertEqual(t['highest'],1300); self.assertEqual(len(t['bids']),3)
+        self.assertEqual(self.post(close,{'action':'closed','expected_winner':t['winner']['id']},True).status_code,200)
+        self.assertEqual(self.post(f'/api/bid/{self.id}',self.payload('20')).status_code,409)
+        self.assertIn('13,00',self.client.get('/api/admin/export',auth=self.auth).text)
+    def test_pause_and_csrf(self):
+        self.assertEqual(self.client.post(f'/api/bid/{self.id}',json=self.payload()).status_code,403)
+        self.assertEqual(self.client.post(f'/api/bid/{self.id}',json=self.payload(),headers={**self.headers,'Origin':'https://evil.example'}).status_code,403)
+        self.assertEqual(self.post('/api/admin/pause',{'paused':True},True).status_code,200)
+        try:
+            self.assertEqual(self.post(f'/api/bid/{self.id}',self.payload()).status_code,409)
+            self.assertEqual(self.post(f'/api/admin/bid/{self.id}',self.payload(),True).status_code,200)
+        finally:self.post('/api/admin/pause',{'paused':False},True)
+if __name__=='__main__': unittest.main()
