@@ -50,4 +50,35 @@ class AuctionTests(unittest.TestCase):
             self.assertEqual(self.post(f'/api/bid/{self.id}',self.payload()).status_code,409)
             self.assertEqual(self.post(f'/api/admin/bid/{self.id}',self.payload(),True).status_code,200)
         finally:self.post('/api/admin/pause',{'paused':False},True)
+
+    def test_gallery_preserves_legacy_photo_and_supports_cover_changes(self):
+        def image(color):
+            output = io.BytesIO()
+            Image.new('RGB', (32, 32), color).save(output, 'PNG')
+            return 'data:image/png;base64,' + base64.b64encode(output.getvalue()).decode()
+
+        payload = {'id': self.id, 'title': 'Galerie', 'start': '10'}
+        photo_path = f'/photo/{self.id}'
+        old_photo = self.client.get(photo_path).content
+        response = self.post('/api/admin/tree', {
+            **payload, 'previous_gallery': [0], 'gallery': [image('red'), 0, image('blue')],
+        }, True)
+        self.assertEqual(response.status_code, 200, response.text)
+        catalog = self.client.get('/api/trees').json()['trees']
+        photos = next(lot['photos'] for lot in catalog if lot['id'] == self.id)
+        self.assertEqual(len(photos), 3)
+        self.assertEqual(self.client.get(f'{photo_path}/{photos[1]}').content, old_photo)
+        self.assertEqual(self.client.get(photo_path).content, self.client.get(f'{photo_path}/{photos[0]}').content)
+
+        changed = self.post('/api/admin/tree', {
+            **payload, 'previous_gallery': photos, 'gallery': [photos[1], photos[0]],
+        }, True)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(self.client.get(photo_path).content, old_photo)
+        self.assertEqual(self.client.get(f'{photo_path}/{photos[2]}').status_code, 404)
+        stale = self.post('/api/admin/tree', {
+            **payload, 'previous_gallery': photos, 'gallery': [],
+        }, True)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.client.get(photo_path).content, old_photo)
 if __name__=='__main__': unittest.main()

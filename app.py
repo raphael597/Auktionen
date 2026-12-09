@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from fastapi import FastAPI, Request, HTTPException, Depends
-from fastapi.responses import HTMLResponse, Response, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from PIL import Image, ImageOps
 import qrcode
 
@@ -18,6 +18,7 @@ CONTACT=os.environ.get('PRIVACY_CONTACT','Kontakt noch einzutragen')
 if len(PASSWORD)<16 or PASSWORD.startswith('CHANGE-ME'): raise RuntimeError('ADMIN_PASSWORD mit mindestens 16 Zeichen setzen')
 TERMS='Ich gebe ein verbindliches Gebot ab und verpflichte mich, den gebotenen Betrag zu bezahlen, wenn ich den Zuschlag erhalte.'
 Image.MAX_IMAGE_PIXELS=20_000_000
+MAX_PHOTOS = 8
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 @contextmanager
 def db(write=False):
@@ -32,6 +33,8 @@ def db(write=False):
 with db() as c:
     c.execute('PRAGMA journal_mode=WAL')
     c.executescript('''CREATE TABLE IF NOT EXISTS trees(id INTEGER PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL,start INTEGER NOT NULL CHECK(start>0),photo BLOB,status TEXT NOT NULL DEFAULT 'open');
+    CREATE TABLE IF NOT EXISTS tree_gallery(id INTEGER PRIMARY KEY AUTOINCREMENT,tree INTEGER NOT NULL REFERENCES trees(id),position INTEGER NOT NULL,image BLOB NOT NULL);
+    CREATE INDEX IF NOT EXISTS gallery_order ON tree_gallery(tree,position,id);
     CREATE TABLE IF NOT EXISTS bids(id INTEGER PRIMARY KEY,tree INTEGER NOT NULL REFERENCES trees(id),name TEXT NOT NULL,phone TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),source TEXT NOT NULL,created TEXT NOT NULL,consent TEXT NOT NULL,void INTEGER NOT NULL DEFAULT 0,reason TEXT,request_id TEXT UNIQUE NOT NULL);
     CREATE INDEX IF NOT EXISTS bid_tree ON bids(tree,void,amount DESC,id);
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,created TEXT NOT NULL,action TEXT NOT NULL,tree INTEGER,detail TEXT NOT NULL);
@@ -84,8 +87,12 @@ async def protection(r:Request,call_next):
 async def errors(r,exc): return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
 def rows(c,private=False):
     result=[]; p=paused(c)
+    galleries = {}
+    for entry in c.execute('SELECT tree,id FROM tree_gallery ORDER BY tree,position,id'):
+        galleries.setdefault(entry['tree'], []).append(entry['id'])
     for t in c.execute('SELECT id,title,description,start,status,photo IS NOT NULL AS photo FROM trees ORDER BY id'):
-        x=dict(t); w=winner(c,t['id']); x.update(highest=w['amount'] if w else None,minimum=w['amount']+100 if w else t['start'],paused=p)
+        photos = galleries.get(t['id'], [0] if t['photo'] else [])
+        x=dict(t); w=winner(c,t['id']); x.update(highest=w['amount'] if w else None,minimum=w['amount']+100 if w else t['start'],paused=p,photo=bool(photos),photos=photos)
         if private:
             x['winner']=dict(w) if w else None
             x['bids']=[dict(b) for b in c.execute('SELECT * FROM bids WHERE tree=? ORDER BY id DESC',(t['id'],))]
@@ -98,8 +105,12 @@ def public_page(id:int=0): return HTMLResponse((ROOT/'index.html').read_text())
 def admin_page(_=Depends(auth)): return HTMLResponse((ROOT/'index.html').read_text())
 @app.get('/assets/{name}')
 def assets(name:str):
-    if name not in ('app.js','style.css'): fail(404,'Nicht gefunden')
-    return Response((ROOT/name).read_text(),media_type='application/javascript' if name.endswith('.js') else 'text/css')
+    if name in ('app.js', 'style.css'):
+        return FileResponse(ROOT / name, media_type='application/javascript' if name.endswith('.js') else 'text/css')
+    media_type = {'schibsted-grotesk.woff2': 'font/woff2', 'auction-hero.webp': 'image/webp'}.get(name)
+    if media_type:
+        return FileResponse(ROOT / 'assets' / name, media_type=media_type)
+    fail(404, 'Nicht gefunden')
 @app.get('/api/trees')
 def public_data():
     with db() as c: return {'trees':rows(c),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT}
@@ -109,9 +120,16 @@ def admin_data(_=Depends(auth)):
 @app.get('/photo/{id}')
 def photo(id:int):
     with db() as c:
-        t=tree(c,id)
-        if not t['photo']: fail(404,'Kein Bild')
-        return Response(t['photo'],media_type='image/jpeg')
+        cover = c.execute('SELECT image FROM tree_gallery WHERE tree=? ORDER BY position,id LIMIT 1', (id,)).fetchone()
+        image = cover['image'] if cover else tree(c,id)['photo']
+        if not image: fail(404,'Kein Bild')
+        return Response(image,media_type='image/jpeg')
+@app.get('/photo/{id}/{photo_id}')
+def gallery_photo(id: int, photo_id: int):
+    with db() as c:
+        image = c.execute('SELECT image FROM tree_gallery WHERE tree=? AND id=?', (id,photo_id)).fetchone()
+        if not image: fail(404,'Kein Bild')
+        return Response(image['image'], media_type='image/jpeg')
 @app.get('/qr/{id}')
 def qr(id:int,r:Request,_=Depends(auth)):
     if id:
@@ -127,16 +145,65 @@ def image_bytes(value):
             if im.format not in ('JPEG','PNG','WEBP') or im.width*im.height>20_000_000: raise ValueError()
             im=ImageOps.exif_transpose(im).convert('RGB'); im.thumbnail((1600,1600)); b=io.BytesIO(); im.save(b,'JPEG',quality=84); return b.getvalue()
     except Exception: fail(400,'Bild ungültig. JPG, PNG oder WebP bis 8 MB verwenden.')
+
+def gallery_data(p):
+    entries = p.get('gallery')
+    expected = p.get('previous_gallery')
+    if not isinstance(entries, list) or len(entries) > MAX_PHOTOS:
+        fail(400, f'Bis zu {MAX_PHOTOS} Fotos pro Los sind möglich.')
+    if not isinstance(expected, list) or len(expected) > MAX_PHOTOS or any(type(entry) is not int for entry in expected):
+        fail(400, 'Ungültiger Stand der Bildergalerie.')
+    keep = [entry for entry in entries if type(entry) is int]
+    if len(keep) != len(set(keep)) or any(entry not in expected for entry in keep):
+        fail(400, 'Ungültige Bildauswahl.')
+    images = []
+    for entry in entries:
+        if type(entry) is int:
+            images.append(entry)
+        elif isinstance(entry, str) and entry:
+            images.append(image_bytes(entry))
+        else:
+            fail(400, 'Ungültiges Foto.')
+    return expected, images
+
+def save_gallery(c, id, legacy_photo, expected, images):
+    current = [entry['id'] for entry in c.execute(
+        'SELECT id FROM tree_gallery WHERE tree=? ORDER BY position,id', (id,)
+    )]
+    if expected != (current or ([0] if legacy_photo else [])):
+        fail(409, 'Die Bilder wurden inzwischen geändert. Schließe das Formular und öffne das Los erneut.')
+    retained = {image for image in images if type(image) is int}
+    c.executemany('DELETE FROM tree_gallery WHERE tree=? AND id=?',
+                  ((id, previous) for previous in current if previous not in retained))
+    for position, image in enumerate(images):
+        if type(image) is int and image:
+            c.execute('UPDATE tree_gallery SET position=? WHERE tree=? AND id=?', (position,id,image))
+        else:
+            c.execute('INSERT INTO tree_gallery(tree,position,image) VALUES(?,?,?)',
+                      (id,position,legacy_photo if image == 0 else image))
+    c.execute('UPDATE trees SET photo=NULL WHERE id=?', (id,))
+
 @app.post('/api/admin/tree')
 def save_tree(p:dict,_=Depends(auth)):
-    title=clean(p.get('title'),100); description=clean(p.get('description',''),1000,False); start=amount(p.get('start')); photo=image_bytes(p.get('photo'))
+    title=clean(p.get('title'),100); description=clean(p.get('description',''),1000,False); start=amount(p.get('start'))
+    gallery = gallery_data(p) if 'gallery' in p else None
+    photo = None if gallery is not None else image_bytes(p.get('photo'))
     with db(True) as c:
+        legacy_photo = None
         if p.get('id'):
             id=int(p['id']); t=tree(c,id)
+            legacy_photo = t['photo']
             if c.execute('SELECT 1 FROM bids WHERE tree=? LIMIT 1',(id,)).fetchone() and start!=t['start']: fail(409,'Startpreis nach erstem Gebot unveränderlich.')
+            if photo:
+                cover = c.execute('SELECT id FROM tree_gallery WHERE tree=? ORDER BY position,id LIMIT 1', (id,)).fetchone()
+                if cover:
+                    c.execute('UPDATE tree_gallery SET image=? WHERE id=?', (photo,cover['id']))
+                    photo = None
             c.execute('UPDATE trees SET title=?,description=?,start=?,photo=COALESCE(?,photo) WHERE id=?',(title,description,start,photo,id)); audit(c,'Baum bearbeitet',id)
         else:
             id=c.execute('INSERT INTO trees(title,description,start,photo) VALUES(?,?,?,?)',(title,description,start,photo)).lastrowid; audit(c,'Baum angelegt',id)
+        if gallery is not None:
+            save_gallery(c,id,legacy_photo,*gallery)
     return {'id':id}
 def add_bid(c,id,p,source):
     t=tree(c,id); name=clean(p.get('name'),100); phone=clean(p.get('phone'),40); a=amount(p.get('amount')); rid=clean(p.get('request_id'),80)

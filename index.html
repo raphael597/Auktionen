@@ -1,1 +1,42 @@
-<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Weihnachtsbaumauktion</title><link rel="stylesheet" href="/assets/style.css"><script defer src="/assets/app.js"></script></head><body><header><a class="brand" href="/"><span class="mark">A.</span><span>WEIHNACHTSBAUM<br><small>AUKTION</small></span></a><span id="live" role="status">Verbindung …</span></header><main id="main"><p>Lade Auktion …</p></main><footer><button class="link" id="privacy">Datenschutz & Teilnahme</button></footer><dialog id="modal"><div id="modal-content"></div><button id="dismiss" class="secondary">Schließen</button></dialog></body></html>
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#ffffff">
+  <title>Weihnachtsbaumauktion</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Zum Inhalt</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 6.5 10H9l-5 7h16l-5-7h2.5L12 3Zm0 14v4"/></svg>
+        </span>
+        Baumauktion
+      </a>
+      <div class="header-end">
+        <a class="header-link" id="catalog-link" href="/" hidden>Zum Katalog</a>
+        <span id="live" class="live" role="status">Verbinde …</span>
+      </div>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <p class="loading" role="status">Auktion wird geladen …</p>
+  </main>
+  <footer class="shell site-footer">
+    <button class="text-button" id="privacy" type="button" disabled>Datenschutz &amp; Teilnahme</button>
+    <a href="/admin" id="admin-link">Auktionsleitung</a>
+  </footer>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="modal-top">
+      <button id="dismiss" class="icon-button" type="button" aria-label="Schließen" autofocus>×</button>
+    </div>
+    <div id="modal-content"></div>
+  </dialog>
+</body>
+</html>
