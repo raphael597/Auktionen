@@ -107,8 +107,9 @@ def admin_page(_=Depends(auth)): return HTMLResponse((ROOT/'index.html').read_te
 def assets(name:str):
     if name in ('app.js', 'style.css'):
         return FileResponse(ROOT / name, media_type='application/javascript' if name.endswith('.js') else 'text/css')
-    if name in ('schibsted-grotesk.woff2', 'auction-hero.webp'):
-        return FileResponse(ROOT / 'assets' / name)
+    media_type = {'schibsted-grotesk.woff2': 'font/woff2', 'auction-hero.webp': 'image/webp'}.get(name)
+    if media_type:
+        return FileResponse(ROOT / 'assets' / name, media_type=media_type)
     fail(404, 'Nicht gefunden')
 @app.get('/api/trees')
 def public_data():
