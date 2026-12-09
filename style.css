@@ -27,6 +27,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { scroll-behavior: smooth; }
+html, body, dialog, .gallery-track, .gallery-thumbs { touch-action: manipulation; }
 body {
   min-height: 100dvh;
   display: flex;
@@ -86,17 +87,19 @@ main { flex: 1; padding-block: 30px 64px; }
 .missing p, .missing a { margin-top: 16px; }
 .site-footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
-  column-gap: 18px;
+  column-gap: 16px;
   padding-block: 12px 20px;
   color: var(--ink-2);
   font-size: 13px;
 }
-.site-footer::before { content: ''; height: 1px; background: var(--line); flex-basis: 100%; margin-bottom: 10px; }
-.site-footer a { display: inline-flex; align-items: center; min-height: 44px; }
-.site-footer a:hover, .site-footer button:hover { color: var(--ink); text-decoration: underline; }
+.site-footer::before { content: ''; flex-basis: 100%; height: 1px; background: var(--line); margin-bottom: 10px; }
+.site-footer button:hover { color: var(--ink); text-decoration: underline; }
+.site-credit { font-size: .75rem; }
+.site-credit a { display: inline-flex; align-items: center; min-height: 28px; font-weight: 600; text-decoration: underline; text-underline-offset: .15em; }
+.admin .site-credit { display: none; }
 
 .button, .text-button, .icon-button, .filter, .back-link {
   display: inline-flex;
@@ -111,9 +114,6 @@ main { flex: 1; padding-block: 30px 64px; }
 .button--primary:hover:not(:disabled) { background: #33332e; }
 .button--secondary { color: var(--ink); background: var(--paper); border-color: var(--line-control); }
 .button--secondary:hover:not(:disabled) { background: var(--wash); }
-.button--white { color: var(--ink); background: var(--paper); border-radius: 30px; padding-inline: 18px; }
-.button--white:hover { background: var(--wash); }
-.button--white:focus-visible { outline-color: var(--paper); }
 .button--danger { color: var(--paper); background: var(--red); }
 .button--danger:hover:not(:disabled) { background: #7d201a; }
 .text-button { min-height: 44px; padding: 0; color: inherit; border: 0; background: none; font-size: inherit; text-align: left; }
@@ -126,17 +126,22 @@ main { flex: 1; padding-block: 30px 64px; }
 
 .hero {
   display: grid;
-  align-items: center;
-  min-height: 365px;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   border-radius: 22px;
-  overflow: hidden;
-  color: var(--paper);
-  background: linear-gradient(90deg, #0d1510d9 0%, #0d15108c 52%, #0d151000 88%),
-    var(--forest) url('/assets/auction-hero.webp') center / cover no-repeat;
+  padding: 10px;
+  background: var(--wash);
 }
-.hero-body { padding: clamp(30px, 5.2vw, 64px); }
-.hero h1 { max-width: 720px; font-size: clamp(42px, 6.3vw, 77px); font-weight: 670; line-height: .99; letter-spacing: -.057em; }
-.hero p { max-width: 345px; margin-block: 17px 23px; color: #eeece5; font-size: 17px; }
+.hero-body { align-self: center; container-type: inline-size; padding: clamp(24px, 3.8vw, 54px); }
+.hero h1 {
+  font-size: clamp(28px, 4.45vw, 56px);
+  font-size: clamp(1.25rem, 11cqi, 3.625rem);
+  font-weight: 670;
+  letter-spacing: -.055em;
+  hyphens: manual;
+}
+.hero h1 span { display: block; color: var(--forest); }
+.hero p { max-width: 340px; margin-block: 14px 21px; color: var(--ink-2); font-size: 17px; }
+.hero-photo { display: block; width: 100%; height: 100%; min-height: 320px; object-fit: cover; object-position: 70% center; border-radius: 14px; background: var(--forest); }
 .catalog { padding-top: 46px; scroll-margin-block-start: 22px; }
 .section-head { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 18px; }
 .section-head p { margin-top: 5px; font-size: 14px; }
@@ -324,7 +329,6 @@ body:has(dialog[open]) { overflow: hidden; }
 
 @media (max-width: 900px) {
   .catalog-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .hero { min-height: 330px; }
   .desk { grid-template-columns: minmax(237px, .7fr) minmax(0, 1.3fr); }
 }
 @media (max-width: 680px) {
@@ -336,12 +340,10 @@ body:has(dialog[open]) { overflow: hidden; }
   .live { padding: 5px 7px; font-size: 11px; }
   .admin .header-link { font-size: 12px; }
   main { padding-block: 16px 36px; }
-  .hero { min-height: 334px; align-items: end; border-radius: 17px;
-    background-image: linear-gradient(0deg, #0d1510f5 0%, #0d1510ba 32%, #0d151030 83%), url('/assets/auction-hero.webp');
-    background-position: 70% center; }
-  .hero-body { padding: 22px; }
-  .hero h1 { max-width: 420px; font-size: clamp(33px, 9.5vw, 56px); }
-  .hero p { font-size: 15px; margin-block: 11px 15px; }
+  .hero { grid-template-columns: minmax(0, 1fr); padding: 8px; border-radius: 17px; }
+  .hero-body { padding: 14px max(8px, 3vw) 17px; }
+  .hero p { font-size: 15px; margin-block: 9px 13px; }
+  .hero-photo { height: clamp(110px, 30vw, 170px); min-height: 0; border-radius: 11px; }
   .catalog { padding-top: 28px; }
   .section-head { margin-bottom: 13px; }
   .catalog-grid { grid-template-columns: 1fr; gap: 13px; }
@@ -375,8 +377,6 @@ body:has(dialog[open]) { overflow: hidden; }
   dialog::before { content: ''; display: block; width: 34px; height: 3px; margin: -12px auto 10px; background: var(--line-control); border-radius: 4px; }
 }
 @media (max-width: 365px) {
-  .hero-body { padding-inline: 16px; }
-  .hero h1 { font-size: 32px; }
   .admin .header-link { max-width: 58px; line-height: 1.1; }
   .desk-actions .button { flex: 1 1 100%; }
 }

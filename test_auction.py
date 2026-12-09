@@ -4,7 +4,7 @@ from PIL import Image
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
 os.environ.update(DATA_DIR=TMP.name,ADMIN_PASSWORD='test-only-password-1234567',PUBLIC_URL='https://auction.example.org')
-from app import app
+from app import app, public_location
 class AuctionTests(unittest.TestCase):
     def setUp(self):
         self.client=TestClient(app); self.auth=('admin',os.environ['ADMIN_PASSWORD']); self.headers={'X-Auction-Request':'1'}
@@ -81,4 +81,40 @@ class AuctionTests(unittest.TestCase):
         }, True)
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(self.client.get(photo_path).content, old_photo)
+
+    def test_demo_can_be_shared_without_accepting_bids(self):
+        self.assertEqual(self.post('/api/admin/demo', {}).status_code, 401)
+        first = self.post('/api/admin/demo', {}, True)
+        second = self.post('/api/admin/demo', {}, True)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.json(), first.json())
+        demo_id = first.json()['id']
+
+        catalog = self.client.get('/api/trees').json()['trees']
+        self.assertNotIn(demo_id, [lot['id'] for lot in catalog])
+        available = self.client.get('/api/trees?include_demo=true').json()['trees']
+        demo = next(lot for lot in available if lot['id'] == demo_id)
+        self.assertEqual(demo['status'], 'demo')
+        self.assertEqual(demo['start'], 3000)
+        self.assertEqual(len(demo['photos']), 3)
+        for photo_id in demo['photos']:
+            photo = self.client.get(f'/photo/{demo_id}/{photo_id}')
+            self.assertEqual(photo.headers['content-type'], 'image/jpeg')
+            self.assertGreater(len(photo.content), 1000)
+        self.assertEqual(self.post(f'/api/bid/{demo_id}', self.payload('30')).status_code, 409)
+        self.assertEqual(self.post(f'/api/admin/bid/{demo_id}', self.payload('30'), True).status_code, 409)
+        self.assertEqual(self.post(f'/api/admin/status/{demo_id}', {'action': 'open'}, True).status_code, 409)
+
+    def test_coolify_domain_changes_replace_stale_public_url(self):
+        primary, allowed = public_location(
+            'https://alt.example.org', 'neu.example.org,zweit.example.org',
+            'https://neu.example.org:8000, https://zweit.example.org',
+        )
+        self.assertEqual(primary, 'https://neu.example.org')
+        self.assertEqual(allowed, {'https://neu.example.org', 'https://zweit.example.org'})
+        primary, _ = public_location(
+            'https://zweit.example.org/', 'https://neu.example.org,https://zweit.example.org', 'neu.example.org',
+        )
+        self.assertEqual(primary, 'https://zweit.example.org')
+        self.assertEqual(public_location('http://127.0.0.1:8000', '', '')[0], 'http://127.0.0.1:8000')
 if __name__=='__main__': unittest.main()

@@ -3,19 +3,58 @@ from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from PIL import Image, ImageOps
 import qrcode
 
 ROOT=Path(__file__).parent
-DATA=Path(os.environ.get('DATA_DIR',ROOT/'data')); DATA.mkdir(parents=True,exist_ok=True)
+DATA=Path(os.environ.get('DATA_DIR', ROOT/'data')).resolve()
 DB=DATA/'auction.sqlite3'
 PASSWORD=os.environ.get('ADMIN_PASSWORD','')
-PUBLIC=os.environ.get('PUBLIC_URL','').rstrip('/')
 ORGANIZER=os.environ.get('ORGANIZER','Veranstalter noch einzutragen')
 CONTACT=os.environ.get('PRIVACY_CONTACT','Kontakt noch einzutragen')
 if len(PASSWORD)<16 or PASSWORD.startswith('CHANGE-ME'): raise RuntimeError('ADMIN_PASSWORD mit mindestens 16 Zeichen setzen')
+
+if os.environ.get('REQUIRE_PERSISTENT_DATA') == '1':
+    # Mountinfo also detects bind mounts on the same filesystem as their parent.
+    mount_path = str(DATA).replace('\\', '\\134').replace(' ', '\\040').replace('\t', '\\011').replace('\n', '\\012')
+    with Path('/proc/self/mountinfo').open() as mounts:
+        for line in mounts:
+            location, _, filesystem = line.partition(' - ')
+            if location.split()[4] == mount_path and filesystem.split()[0] not in ('tmpfs', 'ramfs'):
+                break
+        else:
+            raise RuntimeError(f'Kein dauerhaftes Datenvolume an {DATA}. In Coolify unter Persistent Storage einen Volume Mount mit diesem Ziel einrichten.')
+DATA.mkdir(parents=True, exist_ok=True)
+
+def public_location(configured, coolify_url, coolify_fqdn):
+    configured = configured.strip().rstrip('/')
+    origins = []
+    # Older Coolify versions swapped which of these variables contains the scheme.
+    for domain in (coolify_url + ',' + coolify_fqdn).split(','):
+        try:
+            url = urlsplit(domain.strip())
+            host = url.hostname
+        except ValueError:
+            continue
+        if url.scheme not in ('http', 'https') or not host or url.username is not None:
+            continue
+        if ':' in host:
+            host = f'[{host}]'
+        origin = f'{url.scheme}://{host}'
+        if origin not in origins:
+            origins.append(origin)
+    if not origins or configured in origins:
+        return configured, {*origins, configured}
+    primary = next((origin for origin in origins if origin.startswith('https://')), origins[0])
+    return primary, set(origins)
+
+PUBLIC, PUBLIC_ORIGINS = public_location(
+    os.environ.get('PUBLIC_URL', ''), os.environ.get('COOLIFY_URL', ''), os.environ.get('COOLIFY_FQDN', ''),
+)
+
 TERMS='Ich gebe ein verbindliches Gebot ab und verpflichte mich, den gebotenen Betrag zu bezahlen, wenn ich den Zuschlag erhalte.'
 Image.MAX_IMAGE_PIXELS=20_000_000
 MAX_PHOTOS = 8
@@ -72,7 +111,7 @@ async def protection(r:Request,call_next):
         if r.headers.get('x-auction-request')!='1' or not r.headers.get('content-type','').startswith('application/json'):
             return JSONResponse({'detail':'Ungültige Anfrage.'},403)
         origin=r.headers.get('origin')
-        if origin and origin not in {PUBLIC, str(r.base_url).rstrip('/')}:
+        if origin and origin not in PUBLIC_ORIGINS and origin != str(r.base_url).rstrip('/'):
             return JSONResponse({'detail':'Fremde Herkunft.'},403)
         # Enforce body cap even for chunked requests, before JSON decoding.
         try:
@@ -85,12 +124,14 @@ async def protection(r:Request,call_next):
     return res
 @app.exception_handler(HTTPException)
 async def errors(r,exc): return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
-def rows(c,private=False):
+def rows(c, private=False, include_demo=False):
     result=[]; p=paused(c)
     galleries = {}
     for entry in c.execute('SELECT tree,id FROM tree_gallery ORDER BY tree,position,id'):
         galleries.setdefault(entry['tree'], []).append(entry['id'])
     for t in c.execute('SELECT id,title,description,start,status,photo IS NOT NULL AS photo FROM trees ORDER BY id'):
+        if t['status'] == 'demo' and not (private or include_demo):
+            continue
         photos = galleries.get(t['id'], [0] if t['photo'] else [])
         x=dict(t); w=winner(c,t['id']); x.update(highest=w['amount'] if w else None,minimum=w['amount']+100 if w else t['start'],paused=p,photo=bool(photos),photos=photos)
         if private:
@@ -112,8 +153,8 @@ def assets(name:str):
         return FileResponse(ROOT / 'assets' / name, media_type=media_type)
     fail(404, 'Nicht gefunden')
 @app.get('/api/trees')
-def public_data():
-    with db() as c: return {'trees':rows(c),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT}
+def public_data(include_demo: bool = False):
+    with db() as c: return {'trees':rows(c, include_demo=include_demo),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT}
 @app.get('/api/admin')
 def admin_data(_=Depends(auth)):
     with db() as c: return {'trees':rows(c,True),'paused':paused(c),'public_url':PUBLIC,'audit':[dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')]}
@@ -183,6 +224,30 @@ def save_gallery(c, id, legacy_photo, expected, images):
                       (id,position,legacy_photo if image == 0 else image))
     c.execute('UPDATE trees SET photo=NULL WHERE id=?', (id,))
 
+@app.post('/api/admin/demo')
+def create_demo(_=Depends(auth)):
+    with db(True) as c:
+        demo = c.execute("SELECT id FROM trees WHERE status='demo'").fetchone()
+        if demo:
+            return {'id': demo['id']}
+        photos = [
+            (ROOT / 'assets' / f'demo-nordmann-{view}.jpg').read_bytes()
+            for view in ('gesamt', 'zweige', 'seite')
+        ]
+        id = c.execute(
+            "INSERT INTO trees(title,description,start,status) VALUES(?,?,?,'demo')",
+            (
+                'Nordmanntanne am Waldrand',
+                'Etwa 1,80 m hoch und 1,10 m breit. Diese dicht gewachsene Nordmanntanne hat weiche, dunkelgrüne '
+                'Nadeln und eine gerade Spitze. Die Galeriebilder zeigen den Baum im Ganzen, seine Zweige aus der '
+                'Nähe und eine Seitenansicht. Die Fotos und Angaben sind für diese Demo erstellt.',
+                3000,
+            ),
+        ).lastrowid
+        save_gallery(c, id, None, [], photos)
+        audit(c, 'Demo-Los angelegt', id)
+        return {'id': id}
+
 @app.post('/api/admin/tree')
 def save_tree(p:dict,_=Depends(auth)):
     title=clean(p.get('title'),100); description=clean(p.get('description',''),1000,False); start=amount(p.get('start'))
@@ -246,6 +311,8 @@ def status(id:int,p:dict,_=Depends(auth)):
     if action not in ('open','closed'): fail(400,'Ungültiger Status')
     with db(True) as c:
         t=tree(c,id)
+        if t['status'] == 'demo':
+            fail(409, 'Das Demo-Los dient zur Ansicht.')
         if action=='closed' and 'expected_winner' not in p: fail(400,'Aktuellen Zuschlag bestätigen.')
         w=winner(c,id)
         if action=='closed' and p['expected_winner']!=(w['id'] if w else None): fail(409,'Neues Gebot eingegangen! Bitte aktuellen Zuschlag erneut prüfen.')
