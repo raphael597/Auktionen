@@ -6,7 +6,8 @@ from PIL import Image
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
-os.environ.update(DATA_DIR=TMP.name,ADMIN_PASSWORD='test-only-password-1234567',PUBLIC_URL='https://auction.example.org')
+os.environ.update(DATA_DIR=TMP.name, ADMIN_PASSWORD='test-only-password-1234567',
+                  TEAM_PASSWORD='Team-789', PUBLIC_URL='https://auction.example.org')
 from app import STAFF_COOKIE, STAFF_SESSION_SECONDS, accept_bid, app, db, public_location
 class AuctionTests(unittest.TestCase):
     def setUp(self):
@@ -61,6 +62,78 @@ class AuctionTests(unittest.TestCase):
             self.assertEqual(self.post('/api/admin/login', {'password': 'falsches-passwort'}).status_code, 429)
             self.assertEqual(self.client.get('/api/admin').status_code, 401)
             self.assertEqual(self.post('/api/admin/login', {'password': os.environ['ADMIN_PASSWORD']}).status_code, 200)
+
+    def test_team_can_bid_with_only_onsite_contacts_and_no_management_permissions(self):
+        team = TestClient(app, base_url='https://auction.example.org')
+        session = team.post('/api/admin/login', json={'password': os.environ['TEAM_PASSWORD']}, headers=self.headers)
+        self.assertEqual(session.status_code, 200)
+        demo_id = self.post('/api/admin/demo', {}, True).json()['id']
+        public_bid = {**self.payload('10'), 'name': 'Online Testperson', 'phone': '+49111223344'}
+        self.assertEqual(self.post(f'/api/bid/{self.id}', public_bid).status_code, 200)
+        onsite_bid = {**self.payload('11'), 'name': 'Vor Ort'}
+        bid = team.post(f'/api/admin/bid/{self.id}', json=onsite_bid, headers=self.headers)
+        self.assertEqual(bid.status_code, 200, bid.text)
+
+        response = team.get('/api/admin')
+        view = response.json()
+        self.assertEqual(view['role'], 'team')
+        self.assertNotIn('audit', view)
+        self.assertNotIn(demo_id, [lot['id'] for lot in view['trees']])
+        self.assertNotIn('Online Testperson', response.text)
+        self.assertNotIn('+49111223344', response.text)
+        self.assertIn({'id': bid.json()['id'], 'name': onsite_bid['name'], 'phone': onsite_bid['phone']}, view['onsite_contacts'])
+        lot = next(lot for lot in view['trees'] if lot['id'] == self.id)
+        self.assertEqual(lot['highest'], 1100)
+        self.assertNotIn('bids', lot)
+        self.assertNotIn('winner', lot)
+        for path in ('/api/admin/demo', '/api/admin/tree', '/api/admin/prepare-lots', '/api/admin/deadline', '/api/admin/pause',
+                     f'/api/admin/void/{bid.json()["id"]}', f'/api/admin/status/{self.id}'):
+            with self.subTest(path=path):
+                self.assertEqual(team.post(path, json={}, headers=self.headers).status_code, 403)
+        for path in ('/qr/0', f'/qr/{self.id}', '/api/admin/export'):
+            with self.subTest(path=path):
+                self.assertEqual(team.get(path).status_code, 403)
+        self.assertEqual(self.admin.get('/api/admin').json()['role'], 'admin')
+        self.assertEqual(self.admin.get('/qr/0').status_code, 200)
+
+    def test_changing_passwords_does_not_promote_a_team_session(self):
+        team_password = 'temporary-team-password'
+        with patch('app.TEAM_PASSWORD', team_password):
+            self.assertEqual(self.post('/api/admin/login', {'password': team_password}).status_code, 200)
+            self.assertEqual(self.client.get('/api/admin').json()['role'], 'team')
+        with patch('app.PASSWORD', team_password), patch('app.TEAM_PASSWORD', ''):
+            self.assertEqual(self.client.get('/api/admin').status_code, 401)
+
+    def test_prepared_lots_have_stable_qr_codes_before_photos_and_publication(self):
+        created = self.post('/api/admin/prepare-lots', {}, True)
+        self.assertEqual(created.status_code, 200)
+        ids = created.json()['ids']
+        self.assertEqual(len(set(ids)), 5)
+        self.assertEqual(self.post('/api/admin/prepare-lots', {}, True).json()['ids'], ids)
+        lot_id = ids[0]
+        qr_path = f'/qr/{lot_id}'
+        draft_api = f'/api/trees?draft_id={lot_id}'
+        original_qr = self.admin.get(qr_path).content
+        self.assertTrue(original_qr.startswith(b'\x89PNG'))
+        self.assertNotIn(lot_id, [lot['id'] for lot in self.client.get('/api/trees').json()['trees']])
+        initial = next(lot for lot in self.client.get(draft_api).json()['trees'] if lot['id'] == lot_id)
+        self.assertEqual(initial, {'id': lot_id, 'title': 'Weihnachtsbaum 1', 'status': 'draft'})
+        self.assertEqual(self.post(f'/api/bid/{lot_id}', self.payload('30')).status_code, 409)
+
+        image = io.BytesIO()
+        Image.new('RGB', (32, 32), 'green').save(image, 'PNG')
+        photo = 'data:image/png;base64,' + base64.b64encode(image.getvalue()).decode()
+        edited = self.post('/api/admin/tree', {'id': lot_id, 'title': 'Bergfichte', 'start': '22',
+                                               'gallery': [photo], 'previous_gallery': []}, True)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(self.client.get(f'/photo/{lot_id}').status_code, 404)
+        self.assertEqual(self.admin.get(f'/photo/{lot_id}').status_code, 200)
+        self.assertEqual(self.post(f'/api/admin/status/{lot_id}', {'action': 'publish'}, True).status_code, 200)
+        lot = next(lot for lot in self.client.get(draft_api).json()['trees'] if lot['id'] == lot_id)
+        self.assertEqual((lot['title'], lot['status'], lot['start']), ('Bergfichte', 'open', 2200))
+        self.assertEqual(self.client.get(f'/photo/{lot_id}/{lot["photos"][0]}').status_code, 200)
+        self.assertEqual(self.admin.get(qr_path).content, original_qr)
+        self.assertEqual(self.post('/api/admin/prepare-lots', {}, True).json()['ids'], ids)
 
     def test_refused_bid_still_counts_towards_the_online_rate_limit(self):
         client = str(uuid.uuid4())

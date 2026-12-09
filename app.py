@@ -1,4 +1,4 @@
-import os, io, re, sqlite3, secrets, hmac, time, base64, logging
+import os, io, re, sqlite3, secrets, hmac, time, base64, logging, json
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,11 +17,15 @@ ROOT=Path(__file__).parent
 DATA=Path(os.environ.get('DATA_DIR', ROOT/'data')).resolve()
 DB=DATA/'auction.sqlite3'
 PASSWORD=os.environ.get('ADMIN_PASSWORD','')
+TEAM_PASSWORD = os.environ.get('TEAM_PASSWORD', '')
 STAFF_COOKIE = 'auction_staff'
 STAFF_SESSION_SECONDS = 12 * 60 * 60
 ORGANIZER=os.environ.get('ORGANIZER','Veranstalter noch einzutragen')
 CONTACT=os.environ.get('PRIVACY_CONTACT','Kontakt noch einzutragen')
 if len(PASSWORD)<16 or PASSWORD.startswith('CHANGE-ME'): raise RuntimeError('ADMIN_PASSWORD mit mindestens 16 Zeichen setzen')
+if TEAM_PASSWORD and (len(TEAM_PASSWORD) < 8 or TEAM_PASSWORD == PASSWORD):
+    logging.getLogger(__name__).warning('Der Teamzugang braucht ein eigenes TEAM_PASSWORD mit mindestens 8 Zeichen.')
+    TEAM_PASSWORD = ''
 
 if os.environ.get('REQUIRE_PERSISTENT_DATA') == '1':
     # Mountinfo also detects bind mounts on the same filesystem as their parent.
@@ -64,6 +68,7 @@ PUBLIC, PUBLIC_ORIGINS = public_location(
 TERMS='Ich gebe ein verbindliches Gebot ab und verpflichte mich, den gebotenen Betrag zu bezahlen, wenn ich den Zuschlag erhalte.'
 Image.MAX_IMAGE_PIXELS=20_000_000
 MAX_PHOTOS = 8
+PREPARED_LOT_COUNT = 5
 AUCTION_ZONE = ZoneInfo('Europe/Berlin')
 bid_queue = ThreadPoolExecutor(max_workers=1, thread_name_prefix='auction-bids')
 stream_lock = Lock()
@@ -183,25 +188,41 @@ async def lifespan(_app):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
-def session_digest(token):
-    return hmac.digest(PASSWORD.encode(), token.encode(), 'sha256').hex()
+def session_digest(token, password, role):
+    # Keep existing admin sessions valid and bind team sessions to their role.
+    message = token if role == 'admin' else f'team:{token}'
+    return hmac.digest(password.encode(), message.encode(), 'sha256').hex()
 
-def request_session(r):
+def session_ids(r):
     token = r.cookies.get(STAFF_COOKIE, '')
-    if re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
-        return session_digest(token)
-    return None
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        return None, None
+    admin_id = session_digest(token, PASSWORD, 'admin')
+    team_id = session_digest(token, TEAM_PASSWORD, 'team') if TEAM_PASSWORD else None
+    return admin_id, team_id
 
 def signed_in(r):
-    session = request_session(r)
-    if not session:
-        return False
+    admin_id, team_id = session_ids(r)
+    if not admin_id:
+        return None
     with db() as c:
-        return c.execute('SELECT 1 FROM staff_sessions WHERE id=? AND expires>?', (session, int(time.time()))).fetchone() is not None
+        session = c.execute(
+            'SELECT id FROM staff_sessions WHERE id IN (?,?) AND expires>?',
+            (admin_id, team_id, int(time.time())),
+        ).fetchone()
+    if session:
+        return 'admin' if session['id'] == admin_id else 'team'
+    return None
 
 def auth(r: Request):
-    if not signed_in(r):
+    role = signed_in(r)
+    if not role:
         fail(401, 'Bitte melde dich bei der Auktionsleitung an.')
+    return role
+
+def require_admin(role=Depends(auth)):
+    if role != 'admin':
+        fail(403, 'Diese Funktion ist der Auktionsleitung vorbehalten.')
 
 def secure_staff_cookie(r):
     return r.url.scheme == 'https' or r.url.hostname not in ('localhost', '127.0.0.1', '::1')
@@ -224,13 +245,17 @@ async def protection(r:Request,call_next):
     return res
 @app.exception_handler(HTTPException)
 async def errors(r,exc): return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
-def rows(c, private=False, include_demo=False):
+def rows(c, private=False, include_demo=False, draft_id=None):
     result=[]; p=paused(c)
     galleries = {}
     for entry in c.execute('SELECT tree,id FROM tree_gallery ORDER BY tree,position,id'):
         galleries.setdefault(entry['tree'], []).append(entry['id'])
     for t in c.execute('SELECT id,title,description,start,status,photo IS NOT NULL AS photo FROM trees ORDER BY id'):
         if t['status'] == 'demo' and not (private or include_demo):
+            continue
+        if t['status'] == 'draft' and not private:
+            if t['id'] == draft_id:
+                result.append({'id': t['id'], 'title': t['title'], 'status': 'draft'})
             continue
         photos = galleries.get(t['id'], [0] if t['photo'] else [])
         x=dict(t); w=winner(c,t['id']); x.update(highest=w['amount'] if w else None,minimum=w['amount']+100 if w else t['start'],paused=p,photo=bool(photos),photos=photos)
@@ -255,7 +280,14 @@ def admin_page(r: Request):
 @app.post('/api/admin/login')
 def login(p: dict, r: Request):
     password = p.get('password')
-    if not isinstance(password, str) or not hmac.compare_digest(password.encode('utf-8', 'surrogatepass'), PASSWORD.encode()):
+    supplied = password.encode('utf-8', 'surrogatepass') if isinstance(password, str) else b''
+    if hmac.compare_digest(supplied, PASSWORD.encode()):
+        role = 'admin'
+        session_password = PASSWORD
+    elif TEAM_PASSWORD and hmac.compare_digest(supplied, TEAM_PASSWORD.encode()):
+        role = 'team'
+        session_password = TEAM_PASSWORD
+    else:
         client = r.client.host if r.client else 'unknown'
         with db(True, notify=False) as c:
             count_attempt(c, f'admin-login:{client}', 10, 'Zu viele Anmeldeversuche. Bitte warte kurz.')
@@ -263,8 +295,8 @@ def login(p: dict, r: Request):
     token = secrets.token_urlsafe(32)
     now = int(time.time())
     with db(True, notify=False) as c:
-        c.execute('DELETE FROM staff_sessions WHERE expires<=? OR id=?', (now, request_session(r)))
-        c.execute('INSERT INTO staff_sessions VALUES(?,?)', (session_digest(token), now + STAFF_SESSION_SECONDS))
+        c.execute('DELETE FROM staff_sessions WHERE expires<=? OR id IN (?,?)', (now, *session_ids(r)))
+        c.execute('INSERT INTO staff_sessions VALUES(?,?)', (session_digest(token, session_password, role), now + STAFF_SESSION_SECONDS))
     result = JSONResponse({'ok': True})
     result.set_cookie(STAFF_COOKIE, token, max_age=STAFF_SESSION_SECONDS, httponly=True,
                       secure=secure_staff_cookie(r), samesite='lax')
@@ -272,10 +304,10 @@ def login(p: dict, r: Request):
 
 @app.post('/api/admin/logout')
 def logout(r: Request):
-    session = request_session(r)
-    if session:
+    ids = session_ids(r)
+    if ids[0]:
         with db(True, notify=False) as c:
-            c.execute('DELETE FROM staff_sessions WHERE id=?', (session,))
+            c.execute('DELETE FROM staff_sessions WHERE id IN (?,?)', ids)
     result = JSONResponse({'ok': True})
     result.delete_cookie(STAFF_COOKIE, httponly=True, secure=secure_staff_cookie(r), samesite='lax')
     return result
@@ -290,27 +322,35 @@ def assets(name:str):
         return FileResponse(ROOT / 'assets' / name, media_type=media_type)
     fail(404, 'Nicht gefunden')
 @app.get('/api/trees')
-def public_data(include_demo: bool = False):
+def public_data(include_demo: bool = False, draft_id: int | None = None):
     close_due_auction()
     with db() as c:
         c.execute('BEGIN')
-        return {'trees':rows(c, include_demo=include_demo),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT, **auction_timing(c)}
+        return {'trees':rows(c, include_demo=include_demo, draft_id=draft_id),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT, **auction_timing(c)}
 
 @app.get('/api/events')
 async def events():
     return StreamingResponse(auction_events(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
 @app.get('/api/admin')
-def admin_data(_=Depends(auth)):
+def admin_data(role=Depends(auth)):
     close_due_auction()
     with db() as c:
         c.execute('BEGIN')
-        return {'trees':rows(c,True),'paused':paused(c),'public_url':PUBLIC,
-                'public_origins':sorted(filter(None, PUBLIC_ORIGINS)),
-                'audit':[dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')], **auction_timing(c)}
+        is_admin = role == 'admin'
+        view = {'role': role, 'trees': rows(c, private=is_admin), 'paused': paused(c), 'public_url': PUBLIC,
+                'public_origins': sorted(filter(None, PUBLIC_ORIGINS)), **auction_timing(c)}
+        if is_admin:
+            view['audit'] = [dict(a) for a in c.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 100')]
+            view['prepared_lots'] = prepared_lots(c)
+        else:
+            view['onsite_contacts'] = [dict(b) for b in c.execute(
+                "SELECT id,name,phone FROM bids WHERE source='analog' AND void=0 ORDER BY id DESC",
+            )]
+        return view
 
 @app.post('/api/admin/deadline')
-def save_deadline(p: dict, _=Depends(auth)):
+def save_deadline(p: dict, _=Depends(require_admin)):
     date, time_of_day = p.get('date'), p.get('time')
     restart = p.get('restart', False)
     if type(restart) is not bool:
@@ -355,20 +395,27 @@ def save_deadline(p: dict, _=Depends(auth)):
             audit(c, 'Auktionsende festgelegt', detail=label)
     return {'closes_at': deadline.isoformat()}
 @app.get('/photo/{id}')
-def photo(id:int):
+def photo(id: int, r: Request):
     with db() as c:
+        lot = tree(c, id)
+        if lot['status'] == 'draft' and signed_in(r) != 'admin':
+            fail(404, 'Kein Bild')
         cover = c.execute('SELECT image FROM tree_gallery WHERE tree=? ORDER BY position,id LIMIT 1', (id,)).fetchone()
-        image = cover['image'] if cover else tree(c,id)['photo']
+        image = cover['image'] if cover else lot['photo']
         if not image: fail(404,'Kein Bild')
         return Response(image,media_type='image/jpeg')
 @app.get('/photo/{id}/{photo_id}')
-def gallery_photo(id: int, photo_id: int):
+def gallery_photo(id: int, photo_id: int, r: Request):
     with db() as c:
-        image = c.execute('SELECT image FROM tree_gallery WHERE tree=? AND id=?', (id,photo_id)).fetchone()
-        if not image: fail(404,'Kein Bild')
+        image = c.execute(
+            'SELECT g.image,t.status FROM tree_gallery g JOIN trees t ON t.id=g.tree WHERE g.tree=? AND g.id=?',
+            (id, photo_id),
+        ).fetchone()
+        if not image or (image['status'] == 'draft' and signed_in(r) != 'admin'):
+            fail(404, 'Kein Bild')
         return Response(image['image'], media_type='image/jpeg')
 @app.get('/qr/{id}')
-def qr(id:int,r:Request,_=Depends(auth)):
+def qr(id:int,r:Request,_=Depends(require_admin)):
     if id:
         with db() as c: tree(c,id)
     base=PUBLIC or str(r.base_url).rstrip('/')
@@ -421,7 +468,7 @@ def save_gallery(c, id, legacy_photo, expected, images):
     c.execute('UPDATE trees SET photo=NULL WHERE id=?', (id,))
 
 @app.post('/api/admin/demo')
-def create_demo(_=Depends(auth)):
+def create_demo(_=Depends(require_admin)):
     with db(True) as c:
         demo = c.execute("SELECT id FROM trees WHERE status='demo'").fetchone()
         if demo:
@@ -445,7 +492,7 @@ def create_demo(_=Depends(auth)):
         return {'id': id}
 
 @app.post('/api/admin/tree')
-def save_tree(p:dict,_=Depends(auth)):
+def save_tree(p:dict,_=Depends(require_admin)):
     title=clean(p.get('title'),100); description=clean(p.get('description',''),1000,False); start=amount(p.get('start'))
     gallery = gallery_data(p) if 'gallery' in p else None
     photo = None if gallery is not None else image_bytes(p.get('photo'))
@@ -467,6 +514,27 @@ def save_tree(p:dict,_=Depends(auth)):
         if gallery is not None:
             save_gallery(c,id,legacy_photo,*gallery)
     return {'id':id}
+
+def prepared_lots(c):
+    row = c.execute("SELECT value FROM settings WHERE key='prepared_lots'").fetchone()
+    return json.loads(row['value']) if row else []
+
+@app.post('/api/admin/prepare-lots')
+def prepare_lots(_=Depends(require_admin)):
+    with db(True) as c:
+        ids = prepared_lots(c)
+        if not ids:
+            ids = [
+                c.execute(
+                    "INSERT INTO trees(title,description,start,status) VALUES(?,'',1000,'draft')",
+                    (f'Weihnachtsbaum {number}',),
+                ).lastrowid
+                for number in range(1, PREPARED_LOT_COUNT + 1)
+            ]
+            c.execute("INSERT INTO settings(key,value) VALUES('prepared_lots',?)", (json.dumps(ids),))
+            audit(c, 'Fünf Lose für Flyer vorbereitet')
+        return {'ids': ids}
+
 def add_bid(c,id,p,source):
     t=tree(c,id); name=clean(p.get('name'),100); phone=clean(p.get('phone'),40); a=amount(p.get('amount')); rid=clean(p.get('request_id'),80)
     if len(name)<2 or not re.fullmatch(r'[+0-9 ()/.-]{6,40}',phone) or len(re.sub(r'\D','',phone))<6: fail(400,'Bitte gültige Telefonnummer und Namen eingeben.')
@@ -526,7 +594,7 @@ async def bid(id: int, p: dict, r: Request):
 async def manual(id: int, p: dict, _=Depends(auth)):
     return await asyncio.get_running_loop().run_in_executor(bid_queue, accept_bid, id, p, 'analog')
 @app.post('/api/admin/void/{id}')
-def void(id:int,p:dict,_=Depends(auth)):
+def void(id:int,p:dict,_=Depends(require_admin)):
     reason=clean(p.get('reason'),300)
     with db(True) as c:
         require_running(auction_timing(c), utc_now())
@@ -538,7 +606,7 @@ def void(id:int,p:dict,_=Depends(auth)):
             add_bid(c,b['tree'],p['replacement'],'analog')
     return {'ok':True}
 @app.post('/api/admin/status/{id}')
-def status(id:int,p:dict,_=Depends(auth)):
+def status(id:int,p:dict,_=Depends(require_admin)):
     action=p.get('action')
     if action not in ('open', 'closed', 'publish'): fail(400,'Ungültiger Status')
     with db(True) as c:
@@ -546,13 +614,13 @@ def status(id:int,p:dict,_=Depends(auth)):
         require_running(timing, utc_now())
         t=tree(c,id)
         if action == 'publish':
-            if t['status'] != 'demo':
+            if t['status'] not in ('demo', 'draft'):
                 fail(409, 'Dieses Los ist bereits veröffentlicht.')
             c.execute("UPDATE trees SET status='open' WHERE id=?", (id,))
-            audit(c, 'Demo-Los veröffentlicht', id)
+            audit(c, 'Demo-Los veröffentlicht' if t['status'] == 'demo' else 'Entwurf veröffentlicht', id)
             return {'ok': True}
-        if t['status'] == 'demo':
-            fail(409, 'Das Demo-Los dient zur Ansicht.')
+        if t['status'] in ('demo', 'draft'):
+            fail(409, 'Dieses Los kann erst nach der Veröffentlichung geöffnet oder beendet werden.')
         if timing['closes_at']:
             fail(409, 'Die Lose werden zum gemeinsamen Auktionsende geschlossen.')
         if action=='closed' and 'expected_winner' not in p: fail(400,'Aktuellen Zuschlag bestätigen.')
@@ -561,7 +629,7 @@ def status(id:int,p:dict,_=Depends(auth)):
         c.execute('UPDATE trees SET status=? WHERE id=?',(action,id)); audit(c,'Zuschlag/Ende' if action=='closed' else 'Wieder geöffnet',id,str(w['id']) if w else 'kein Gebot')
     return {'ok':True}
 @app.post('/api/admin/pause')
-def pause(p:dict,_=Depends(auth)):
+def pause(p:dict,_=Depends(require_admin)):
     if type(p.get('paused')) is not bool: fail(400,'Ungültiger Status')
     with db(True) as c:
         require_running(auction_timing(c), utc_now())
@@ -569,7 +637,7 @@ def pause(p:dict,_=Depends(auth)):
         audit(c,'Online pausiert' if p['paused'] else 'Online freigegeben')
     return {'ok':True}
 @app.get('/api/admin/export')
-def export(_=Depends(auth)):
+def export(_=Depends(require_admin)):
     import csv
     s=io.StringIO(); w=csv.writer(s,delimiter=';'); w.writerow(['Los','Baum','Status','Name','Telefon','EUR','Quelle','Zeit'])
     def safe(v):
