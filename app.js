@@ -83,6 +83,7 @@ async function api(url, payload) {
 }
 
 function state(lot) {
+  if (lot.status === 'demo') return ['closed', 'Demo'];
   if (lot.status === 'closed') return ['closed', 'Beendet'];
   if (lot.paused) return ['paused', 'Online pausiert'];
   return ['open', 'Offen'];
@@ -92,6 +93,7 @@ function badge(lot) {
   return `<span class="status status--${tone}">${label}</span>`;
 }
 function priceLabel(lot) {
+  if (lot.status === 'demo') return 'Beispiel-Startpreis';
   if (lot.highest === null) return 'Startpreis';
   return lot.status === 'closed' ? 'Zuschlag' : 'Höchstgebot';
 }
@@ -114,7 +116,7 @@ function notice(element, message, error = false) {
   element.className = error ? 'notice notice--error' : 'notice notice--success';
   element.hidden = false;
 }
-function toast(message) {
+function toast(message, error = false) {
   let element = $('#toast');
   if (!element) {
     element = document.createElement('div');
@@ -123,7 +125,7 @@ function toast(message) {
     document.body.append(element);
   }
   clearTimeout(toastTimer);
-  notice(element, message);
+  notice(element, message, error);
   toastTimer = setTimeout(() => { element.hidden = true; }, 5000);
 }
 function showModal(title, content) {
@@ -166,7 +168,7 @@ function renderCatalog() {
   setView('catalog', `
     <section class="hero" aria-labelledby="catalog-title">
       <div class="hero-body">
-        <h1 id="catalog-title"><span>Fünf</span> Weihnachtsbäume</h1>
+        <h1 id="catalog-title"><span>Fünf</span> Weihnachts&shy;bäume</h1>
         <p>Wir versteigern jeden Baum als eigenes Los. Wähle deinen Favoriten und biete direkt mit dem Handy.</p>
         <a class="button button--primary" href="#lose">Zu den Losen ${icon('down')}</a>
       </div>
@@ -253,12 +255,15 @@ function renderDetail() {
   $('#detail-status').innerHTML = badge(lot);
   $('#detail-label').textContent = priceLabel(lot);
   $('#detail-price').textContent = price(lot);
+  const demo = lot.status === 'demo';
   const closed = lot.status === 'closed';
-  $('#detail-minimum').textContent = closed
+  const bidding = lot.status === 'open' && !lot.paused;
+  $('#detail-minimum').textContent = demo ? 'Dieses Demo-Los dient zur Ansicht.' : closed
     ? (lot.highest === null ? 'Ohne Zuschlag beendet.' : 'Der Zuschlag wurde erteilt.')
     : lot.paused ? 'Online-Gebote sind vorübergehend pausiert.' : `Nächstes Mindestgebot ${euro(lot.minimum)}`;
-  $('.detail-bid').hidden = closed || lot.paused;
-  $('#mobile-bid').hidden = closed || lot.paused;
+  $('.detail-note').hidden = demo;
+  $('.detail-bid').hidden = !bidding;
+  $('#mobile-bid').hidden = !bidding;
   $('#mobile-minimum').textContent = euro(lot.minimum);
 }
 
@@ -333,6 +338,8 @@ function renderAdmin() {
         <button class="text-button underlined" type="button" data-action="pause" id="pause-button"></button>
       </div>
       <div class="desk-utilities">
+        <button class="button button--secondary" type="button" data-action="demo" id="create-demo">Demo-Los anlegen</button>
+        <a class="button button--secondary" id="view-demo" hidden>Demo ansehen ${icon('arrow')}</a>
         <button class="button button--secondary" type="button" data-action="qr" data-id="0">${icon('qr')} Katalog-QR</button>
         <a class="button button--secondary" href="/api/admin/export">${icon('download')} Zuschläge CSV</a>
         <button class="button button--secondary" type="button" data-action="audit">Protokoll</button>
@@ -347,11 +354,16 @@ function renderAdmin() {
       </aside>
       <div class="desk-detail" id="desk-detail"></div>
     </section>`);
-  const total = data.trees.filter(lot => lot.status === 'closed').reduce((sum, lot) => sum + (lot.highest ?? 0), 0);
+  const closedLots = data.trees.filter(lot => lot.status === 'closed');
+  const total = closedLots.reduce((sum, lot) => sum + (lot.highest ?? 0), 0);
   const openCount = data.trees.filter(lot => lot.status === 'open').length;
+  const demo = data.trees.find(lot => lot.status === 'demo');
   $('#admin-summary').innerHTML = `<strong>${openCount}</strong> offen <span aria-hidden="true">·</span>
-    <strong>${data.trees.length - openCount}</strong> beendet <span aria-hidden="true">·</span>
+    <strong>${closedLots.length}</strong> beendet <span aria-hidden="true">·</span>
     <strong>${euro(total)}</strong> Zuschläge`;
+  $('#create-demo').hidden = Boolean(demo);
+  $('#view-demo').hidden = !demo;
+  if (demo) $('#view-demo').href = `/baum/${demo.id}`;
   const bidding = $('#admin-bidding');
   bidding.className = `status status--${data.paused ? 'paused' : 'open'}`;
   bidding.textContent = data.paused ? 'Online-Gebote pausiert' : 'Online-Gebote offen';
@@ -387,6 +399,7 @@ function renderAdminLot(lot) {
     return;
   }
   const closed = lot.status === 'closed';
+  const demo = lot.status === 'demo';
   const bids = lot.bids;
   panel.innerHTML = `
     <button class="back-link desk-back" type="button" data-action="back">${icon('back')} Zur Losliste</button>
@@ -404,14 +417,15 @@ function renderAdminLot(lot) {
       <div class="desk-winner">${lot.winner
         ? `<span class="price-label">${closed ? 'Käufer' : 'Führendes Gebot'}</span><strong>${escape(lot.winner.name)}</strong>
           <a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a>`
-        : '<span class="muted">Noch kein Gebot</span>'}</div>
+        : `<span class="muted">${demo ? 'Zur Vorführung' : 'Noch kein Gebot'}</span>`}</div>
     </div>
     <div class="desk-actions">
-      ${closed ? `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`
+      ${demo ? `<a class="button button--primary" href="/baum/${lot.id}">Demo ansehen ${icon('arrow')}</a>`
+        : closed ? `<button class="button button--secondary" type="button" data-action="open" data-id="${lot.id}">Wieder öffnen</button>`
         : `<button class="button button--primary" type="button" data-action="manual" data-id="${lot.id}">${icon('plus')} Gebot vor Ort</button>
           <button class="button button--secondary" type="button" data-action="close" data-id="${lot.id}">${lot.winner ? 'Zuschlag erteilen' : 'Los beenden'}</button>`}
     </div>
-    <section class="history" aria-label="Gebotshistorie">
+    <section class="history" aria-label="Gebotshistorie" ${demo ? 'hidden' : ''}>
       <h3>Gebotshistorie <span>${bids.length}</span></h3>
       ${bids.length ? `<ul class="bids">${bids.map(bid => bidRow(bid, lot)).join('')}</ul>`
         : '<p class="muted history-empty">Online-Gebote und Gebote vor Ort erscheinen hier.</p>'}
@@ -731,6 +745,22 @@ function showAudit() {
     : '<p class="modal-description">Es sind noch keine Aktionen erfasst.</p>');
 }
 
+async function addDemo(button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await api('/api/admin/demo', {});
+    await reading;
+    await refresh();
+    $('#view-demo').focus();
+    toast('Demo-Los mit drei Fotos angelegt.');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function adminAction(button) {
   const id = Number(button.dataset.id);
   const lot = data.trees.find(item => item.id === id);
@@ -752,6 +782,9 @@ function adminAction(button) {
     case 'new':
     case 'edit':
       editLot(lot);
+      break;
+    case 'demo':
+      addDemo(button);
       break;
     case 'qr':
       showQr(lot);
@@ -846,7 +879,7 @@ async function loadView() {
       if (!publicData) publicData = await api('/api/trees');
       next = await api('/api/admin');
     } else {
-      next = await api('/api/trees');
+      next = await api(lotId ? '/api/trees?include_demo=true' : '/api/trees');
       publicData = next;
     }
     $('#privacy').disabled = false;

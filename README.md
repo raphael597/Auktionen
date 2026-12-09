@@ -46,6 +46,14 @@ docker run -d --name auktionen --restart unless-stopped \
 
 Auf einer Hosting-Plattform mit Dockerfile-Build die Variablen aus `.env.example` in den Laufzeiteinstellungen setzen, den internen HTTP-Port `8000` wählen und ein persistentes, für die Container-UID `10001` beschreibbares Volume an `/data` einhängen. Eine Instanz betreiben. SQLite speichert dort die Lose, Bilder und Gebote. Der HTTP-Healthcheck läuft über `GET /api/trees`.
 
+### Coolify und Daten bei Redeploys
+
+Im bestehenden Auktionsdienst unter **Persistent Storage → Add → Volume Mount** einen festen Volume-Namen wie `auction_data` und als **Destination Path** `/data` eintragen. Wenn bereits ein Volume für `/data` hinterlegt ist, dieses weiterverwenden. Lose, Bilder, Gebote und das Protokoll liegen in `/data/auction.sqlite3`. Ein neuer Container liest dieselbe Datenbank, solange er dasselbe Volume einbindet.
+
+Wenn schon Daten vorhanden sind und `/data` bisher im Container selbst liegt, vor dem ersten Redeploy eine konsistente SQLite-Sicherung aus dem laufenden Container erstellen und sie ins neue Volume übertragen. Das Image bricht den Start ab, wenn am Datenverzeichnis kein dauerhafter Datenträger eingebunden ist. So kann ein Container ohne Volume keine neue, leere Auktionsdatenbank öffnen.
+
+Nach einer Domainänderung in Coolify den Dienst neu deployen. Für QR-Codes und Gebote übernimmt die Anwendung die von Coolify beim Start bereitgestellten Domains. Wenn mehrere Domains hinterlegt sind, wählt `PUBLIC_URL` eine davon aus. Außerhalb von Coolify legt `PUBLIC_URL` die öffentliche Adresse fest.
+
 ### HTTPS und Funktionstest
 
 Bei den beiden obigen Befehlen ist die App am Host unter `127.0.0.1:8000` erreichbar. Eine DNS-Adresse auf den Server zeigen lassen und HTTPS über einen Reverse Proxy einrichten. So sieht die Konfiguration für Caddy auf demselben Host aus. Die Beispieldomain durch die echte Domain ersetzen.
@@ -62,6 +70,7 @@ Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar 
 
 ## Ablauf am Veranstaltungstag
 
+- Unter `/admin` legt „Demo-Los anlegen“ einmalig eine ausgefüllte Nordmanntanne mit drei Fotos und 30 € Beispiel-Startpreis an. Mit „Demo ansehen“ oder dem Los-QR lässt sich die Galerie vorführen. Das Demo-Los wird getrennt von den fünf Auktionslosen angezeigt und nimmt keine Gebote an.
 - Unter `/admin` über „Los anlegen“ Name, Beschreibung und Startpreis erfassen. Pro Los sind bis zu acht Fotos möglich. JPG, PNG und WebP bis 8 MB werden auf maximal 1600 Pixel verkleinert und als JPEG ohne EXIF gespeichert. Das ausgewählte Hauptbild erscheint im Katalog und zuerst in der Losgalerie.
 - Die Losliste lässt sich nach Losnummer oder Name durchsuchen und nach Status filtern. Ein gewähltes Los zeigt den Preis, das führende Gebot, Kontaktdaten und die Historie. Katalog-QR und Los-QR-Codes lassen sich über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
 - Gäste öffnen den Katalog oder ein Los, sehen Startpreis/Höchstgebot und bieten mit Namen, Telefonnummer und verbindlicher Bestätigung. Sie erhalten eine Gebotsnummer. Die Leitung sieht Kontaktdaten; öffentlich erscheinen ausschließlich Losdaten und Beträge.

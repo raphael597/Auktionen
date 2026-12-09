@@ -123,8 +123,14 @@ main { flex: 1; padding-block: 30px 64px; }
   padding: 10px;
   background: var(--wash);
 }
-.hero-body { align-self: center; padding: clamp(24px, 3.8vw, 54px); }
-.hero h1 { font-size: clamp(32px, 4.45vw, 58px); font-weight: 670; letter-spacing: -.055em; overflow-wrap: anywhere; }
+.hero-body { align-self: center; container-type: inline-size; padding: clamp(24px, 3.8vw, 54px); }
+.hero h1 {
+  font-size: clamp(28px, 4.45vw, 56px);
+  font-size: clamp(1.25rem, 11cqi, 3.625rem);
+  font-weight: 670;
+  letter-spacing: -.055em;
+  hyphens: manual;
+}
 .hero h1 span { display: block; color: var(--forest); }
 .hero p { max-width: 340px; margin-block: 14px 21px; color: var(--ink-2); font-size: 17px; }
 .hero-photo { display: block; width: 100%; height: 100%; min-height: 320px; object-fit: cover; object-position: 70% center; border-radius: 14px; background: var(--forest); }
@@ -328,7 +334,6 @@ body:has(dialog[open]) { overflow: hidden; }
   main { padding-block: 16px 36px; }
   .hero { grid-template-columns: minmax(0, 1fr); padding: 8px; border-radius: 17px; }
   .hero-body { padding: 14px max(8px, 3vw) 17px; }
-  .hero h1 { font-size: clamp(28px, 8.6vw, 50px); }
   .hero p { font-size: 15px; margin-block: 9px 13px; }
   .hero-photo { height: clamp(110px, 30vw, 170px); min-height: 0; border-radius: 11px; }
   .catalog { padding-top: 28px; }
