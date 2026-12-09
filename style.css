@@ -300,15 +300,15 @@ body:has(dialog[open]) { overflow: hidden; }
 .field input::file-selector-button { background: var(--wash); border: 0; border-radius: 6px; color: var(--ink); padding: 6px 8px; font: inherit; cursor: pointer; }
 .field input[readonly] { background: var(--wash); }
 .field textarea { resize: vertical; }
-.field-help, .minimum-choice { margin-top: -6px; color: var(--ink-2); font-size: 13px; }
+.field-help { margin-top: -6px; color: var(--ink-2); font-size: 13px; }
 .photo-editor { display: grid; list-style: none; padding: 0; margin: 0; gap: 5px; }
 .photo-editor:empty { display: none; }
 .photo-editor-item { display: grid; grid-template-columns: 52px minmax(0, 1fr) 44px; align-items: center; gap: 9px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 8px; }
 .photo-editor-item img { width: 52px; height: 44px; object-fit: cover; border-radius: 5px; }
 .photo-editor-item strong { display: block; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .photo-editor-item .text-button { font-size: 13px; }
-.minimum-choice { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 8px; }
-.minimum-choice button { min-height: 44px; margin-block: -6px; }
+.bid-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
+.bid-quick .button { min-height: 44px; padding: 6px 9px; font-size: 13px; }
 .consent { display: flex; min-height: 44px; align-items: start; gap: 9px; font-size: 14px; }
 .consent input { width: 19px; height: 19px; flex: none; margin: 3px 0 0; accent-color: var(--ink); }
 .form-submit { width: 100%; min-height: 48px; }

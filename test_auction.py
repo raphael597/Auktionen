@@ -3,10 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from unittest.mock import patch
 from PIL import Image
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 TMP=tempfile.TemporaryDirectory()
 os.environ.update(DATA_DIR=TMP.name,ADMIN_PASSWORD='test-only-password-1234567',PUBLIC_URL='https://auction.example.org')
-from app import app, db, public_location
+from app import accept_bid, app, db, public_location
 class AuctionTests(unittest.TestCase):
     def setUp(self):
         self.client=TestClient(app); self.auth=('admin',os.environ['ADMIN_PASSWORD']); self.headers={'X-Auction-Request':'1'}
@@ -22,6 +23,16 @@ class AuctionTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/pause',{'paused':True}).status_code,401)
         self.assertEqual(self.client.get('/photo/'+str(self.id)).headers['content-type'],'image/jpeg')
         self.assertEqual(self.client.get('/qr/'+str(self.id),auth=self.auth).headers['content-type'],'image/png')
+
+    def test_refused_bid_still_counts_towards_the_online_rate_limit(self):
+        client = str(uuid.uuid4())
+        with patch.dict(os.environ, {'BIDS_PER_IP_MINUTE': '1'}):
+            with self.assertRaises(HTTPException) as refused:
+                accept_bid(self.id, self.payload('9'), 'online', client)
+            self.assertEqual(refused.exception.status_code, 409)
+            with self.assertRaises(HTTPException) as limited:
+                accept_bid(self.id, self.payload('10'), 'online', client)
+            self.assertEqual(limited.exception.status_code, 429)
     def test_binding_and_race(self):
         path=f'/api/bid/{self.id}'
         self.assertEqual(self.post(path,self.payload(consent=False)).status_code,400)

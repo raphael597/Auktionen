@@ -1,6 +1,6 @@
 # Weihnachtsbaumauktion
 
-Eine eigenständige, mobiloptimierte Webanwendung für eine hybride Weihnachtsbaumauktion. Keine Kundenkonten und keine Online-Zahlung. Ein gemeinsamer Server ist die verbindliche Datenquelle für digitale und analoge Gebote. Die Ansichten aktualisieren sich alle zwei Sekunden.
+Eine eigenständige, mobiloptimierte Webanwendung für eine hybride Weihnachtsbaumauktion. Keine Kundenkonten und keine Online-Zahlung. Ein gemeinsamer Server ist die verbindliche Datenquelle für digitale und analoge Gebote. Katalog, Losansicht und Auktionsleitung erhalten Änderungen über Server-Sent Events. Bei unterbrochener Stream-Verbindung fragen sie den Stand alle zwei Sekunden ab.
 
 ## Schnellstart für einen lokalen Test
 
@@ -74,7 +74,7 @@ Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar 
 - Unter `/admin` über „Los anlegen“ Name, Beschreibung und Startpreis erfassen. Pro Los sind bis zu acht Fotos möglich. JPG, PNG und WebP bis 8 MB werden auf maximal 1600 Pixel verkleinert und als JPEG ohne EXIF gespeichert. Das ausgewählte Hauptbild erscheint im Katalog und zuerst in der Losgalerie.
 - Die Auktionsleitung kann die Losliste nach Losnummer oder Name durchsuchen. Ein gewähltes Los zeigt den Preis, das führende Gebot, Kontaktdaten und die Historie. Katalog-QR und Los-QR-Codes lassen sich über „Drucken / PDF“ ausgeben. Die eingestellte öffentliche URL muss stimmen.
 - Unter „Auktionsende festlegen“ Datum und Uhrzeit in deutscher Ortszeit speichern. Die voreingestellte Uhrzeit ist 18:30 Uhr. Das Ende gilt nach dem Speichern und kann bis zum Ablauf geändert werden. Der Katalog zeigt den gespeicherten Zeitpunkt an.
-- Gäste öffnen den Katalog oder ein Los, sehen Startpreis/Höchstgebot und bieten mit Namen, Telefonnummer und verbindlicher Bestätigung. Sie erhalten eine Gebotsnummer. Die Leitung sieht Kontaktdaten; öffentlich erscheinen ausschließlich Losdaten und Beträge.
+- Gäste öffnen ein Los und sehen das vorausgefüllte Mindestgebot. Sie können den Betrag eintippen oder in Schritten von 5 €, 10 € und 20 € erhöhen. Das Gebot wird mit Namen, Telefonnummer und verbindlicher Bestätigung abgeschickt. Sie erhalten eine Gebotsnummer. Die Leitung sieht Kontaktdaten. Öffentlich erscheinen ausschließlich Losdaten und Beträge.
 - Analoge Gebote über „Gebot vor Ort“ eintragen. Die Zustimmung der bietenden Person muss tatsächlich vorliegen. Falsche Einträge über „Korrigieren“ mit Begründung stornieren und ggf. atomar durch ein neues verbindliches analoges Gebot ersetzen. Alte Einträge bleiben im Protokoll.
 - Über „Pausieren“ lassen sich Online-Gebote bis zum gemeinsamen Ende unterbrechen. Gebote vor Ort bleiben bis zur Endzeit möglich. Zum gemeinsamen Ende schließt der Server alle offenen Lose und sperrt Online- und Vor-Ort-Gebote. Geschlossene Lose sind im Katalog als beendet markiert.
 - Nach Ablauf erscheint die „Zuschlagsliste“ in der Auktionsleitung. Sie enthält Name, Telefonnummer und Preis des jeweils höchsten gültigen Gebots pro Los und lässt sich als CSV herunterladen. Zahlung und Abholung erfolgen vor Ort.
@@ -82,7 +82,7 @@ Mit `curl -f https://DEINE-DOMAIN/api/trees` prüfen, ob der Katalog erreichbar 
 
 ## Bewusste Entscheidungen und Grenzen
 
-- Mindeststeigerung: 1 EUR; erstes Gebot mindestens Startpreis. Beträge werden in ganzen Cent gespeichert. Gebote und das gemeinsame Auktionsende werden in SQLite-Transaktionen serialisiert. Identische Wiederholungsanfragen sind idempotent.
+- Mindeststeigerung 1 EUR, erstes Gebot mindestens Startpreis. Ein Serverprozess verarbeitet vollständige Gebotsanfragen in Eingangsreihenfolge. Bei gleich hohen Geboten entscheidet die Reihenfolge am Server, da sich die Netzlaufzeiten unterscheiden können. Beträge zählen nach der SQLite-Transaktion, identische Wiederholungsanfragen erzeugen kein weiteres Gebot.
 - Ein gemeinsamer, passwortgeschützter Admin-Zugang (HTTP Basic Auth); keine individuellen Mitarbeiterkonten, keine SMS-/Telefonnummernverifikation. Missbräuchliche oder erfundene Gebote sind trotzdem möglich. Unstimmigkeiten vor Zuschlag klären. Gebotsdaten sind nicht öffentlich.
 - Keine Rechtsprüfung: Der Datenschutz- und Teilnahmehinweis ist ein Entwurf, der vor Freigabe mit dem tatsächlichen Veranstalter, Hosting, Löschfrist, Kontakt, Teilnahmeberechtigung und weiteren Bedingungen abzugleichen ist. Bei Verbraucherverträgen ggf. weitere Informationspflichten prüfen. Minderjährige und deren Teilnahme gesondert klären. Eine Checkbox allein garantiert keinen durchsetzbaren Vertrag. Keine Kartenzahlung, kein Versand, keine Benachrichtigungs-SMS.
 - Keine automatische Löschroutine. Nach Abwicklung Datenbank und Backups entsprechend der tatsächlichen Löschfrist entfernen bzw. zulässige Aufbewahrung getrennt regeln. CSV enthält personenbezogene Daten und muss geschützt werden. IP-Drosselungsdaten werden bei weiteren Geboten bereinigt; Zugriffsdaten im Proxy ebenfalls auf erforderliches Maß beschränken.

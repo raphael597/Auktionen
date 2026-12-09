@@ -1,13 +1,15 @@
 import os, io, re, sqlite3, secrets, hmac, time, base64, logging
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from contextlib import asynccontextmanager, contextmanager, suppress
+from threading import Lock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException, Depends
-from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse, StreamingResponse
 from PIL import Image, ImageOps
 import qrcode
 
@@ -61,14 +63,44 @@ TERMS='Ich gebe ein verbindliches Gebot ab und verpflichte mich, den gebotenen B
 Image.MAX_IMAGE_PIXELS=20_000_000
 MAX_PHOTOS = 8
 AUCTION_ZONE = ZoneInfo('Europe/Berlin')
+bid_queue = ThreadPoolExecutor(max_workers=1, thread_name_prefix='auction-bids')
+stream_lock = Lock()
+stream_listeners = {}
+
+def notify_views():
+    with stream_lock:
+        for signal, loop in stream_listeners.items():
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(signal.set)
+
+async def auction_events():
+    signal = asyncio.Event()
+    with stream_lock:
+        stream_listeners[signal] = asyncio.get_running_loop()
+    try:
+        yield 'retry: 1000\nevent: update\ndata: {}\n\n'
+        while True:
+            try:
+                await asyncio.wait_for(signal.wait(), timeout=12)
+            except TimeoutError:
+                yield 'event: heartbeat\ndata: {}\n\n'
+            else:
+                signal.clear()
+                yield 'event: update\ndata: {}\n\n'
+    finally:
+        with stream_lock:
+            del stream_listeners[signal]
 
 @contextmanager
-def db(write=False):
+def db(write=False, notify=True):
     c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row
     c.execute('PRAGMA foreign_keys=ON')
     try:
         if write: c.execute('BEGIN IMMEDIATE')
-        yield c; c.commit()
+        yield c
+        c.commit()
+        if write and notify and c.total_changes:
+            notify_views()
     except BaseException:
         c.rollback(); raise
     finally: c.close()
@@ -208,6 +240,11 @@ def public_data(include_demo: bool = False):
     with db() as c:
         c.execute('BEGIN')
         return {'trees':rows(c, include_demo=include_demo),'paused':paused(c),'terms':TERMS,'organizer':ORGANIZER,'contact':CONTACT, **auction_timing(c)}
+
+@app.get('/api/events')
+async def events():
+    return StreamingResponse(auction_events(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
+
 @app.get('/api/admin')
 def admin_data(_=Depends(auth)):
     close_due_auction()
@@ -387,19 +424,50 @@ def add_bid(c,id,p,source):
     timing = auction_timing(c)
     received_at = utc_now()
     require_running(timing, received_at)
-    bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,received_at.isoformat(timespec='seconds'),TERMS,rid)).lastrowid
+    bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,received_at.isoformat(),TERMS,rid)).lastrowid
     audit(c,'Gebot '+source,id,str(bid)); return {'id':bid,'amount':a,'void':False}
+
+def count_online_attempt(c, client):
+    minute = int(time.time() // 60)
+    cap = int(os.environ.get('BIDS_PER_IP_MINUTE', '60'))
+    c.execute('DELETE FROM limits WHERE minute<?', (minute - 2,))
+    old = c.execute('SELECT count,minute FROM limits WHERE client=?', (client,)).fetchone()
+    count = old['count'] + 1 if old and old['minute'] == minute else 1
+    if count > cap:
+        fail(429, 'Zu viele Gebote. Bitte kurz warten.')
+    c.execute('INSERT OR REPLACE INTO limits VALUES(?,?,?)', (client, minute, count))
+
+def accept_bid(id, payload, source, client=None):
+    rejected = None
+    changed = False
+    with db(True, notify=False) as c:
+        if client is not None:
+            count_online_attempt(c, client)
+        before_bid = c.total_changes
+        # A refused bid still counts towards the rate limit.
+        c.execute('SAVEPOINT bid_attempt')
+        try:
+            result = add_bid(c, id, payload, source)
+        except HTTPException as error:
+            c.execute('ROLLBACK TO bid_attempt')
+            rejected = error
+        else:
+            changed = c.total_changes > before_bid
+        c.execute('RELEASE bid_attempt')
+    if rejected:
+        raise rejected
+    if changed:
+        notify_views()
+    return result
+
 @app.post('/api/bid/{id}')
-def bid(id:int,p:dict,r:Request):
-    with db(True) as c:
-        minute=int(time.time()//60); client=r.client.host if r.client else 'unknown'; cap=int(os.environ.get('BIDS_PER_IP_MINUTE','60'))
-        c.execute('DELETE FROM limits WHERE minute<?',(minute-2,)); old=c.execute('SELECT * FROM limits WHERE client=?',(client,)).fetchone(); n=old['count']+1 if old and old['minute']==minute else 1
-        if n>cap: fail(429,'Zu viele Gebote. Bitte kurz warten.')
-        c.execute('INSERT OR REPLACE INTO limits VALUES(?,?,?)',(client,minute,n))
-    with db(True) as c: return add_bid(c,id,p,'online')
+async def bid(id: int, p: dict, r: Request):
+    client = r.client.host if r.client else 'unknown'
+    return await asyncio.get_running_loop().run_in_executor(bid_queue, accept_bid, id, p, 'online', client)
+
 @app.post('/api/admin/bid/{id}')
-def manual(id:int,p:dict,_=Depends(auth)):
-    with db(True) as c: return add_bid(c,id,p,'analog')
+async def manual(id: int, p: dict, _=Depends(auth)):
+    return await asyncio.get_running_loop().run_in_executor(bid_queue, accept_bid, id, p, 'analog')
 @app.post('/api/admin/void/{id}')
 def void(id:int,p:dict,_=Depends(auth)):
     reason=clean(p.get('reason'),300)
