@@ -1587,7 +1587,7 @@ function refresh() {
       refreshRequested = false;
       refresh();
     } else if (!streamReady || !online) {
-      retryTimer = setTimeout(refresh, 2000);
+      retryTimer = setTimeout(refresh, 1800 + Math.random() * 400);
     }
   });
   return reading;

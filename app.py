@@ -1,15 +1,21 @@
-import os, io, re, sqlite3, secrets, hmac, time, base64, logging, json
+import os, io, re, sqlite3, secrets, hmac, time, base64, logging, json, hashlib
 import asyncio
+from unicodedata import normalize
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from contextlib import asynccontextmanager, contextmanager, suppress
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
 from PIL import Image, ImageOps
 import qrcode
 
@@ -70,20 +76,29 @@ Image.MAX_IMAGE_PIXELS=20_000_000
 MAX_PHOTOS = 8
 PREPARED_LOT_COUNT = 5
 AUCTION_ZONE = ZoneInfo('Europe/Berlin')
+MAX_LIVE_CONNECTIONS = int(os.environ.get('MAX_LIVE_CONNECTIONS', '512'))
 bid_queue = ThreadPoolExecutor(max_workers=1, thread_name_prefix='auction-bids')
+bid_slots = BoundedSemaphore(80)
+online_bid_slots = BoundedSemaphore(64)
 stream_lock = Lock()
 stream_listeners = {}
+public_revision = 0
+public_cache_lock = Lock()
+public_cache = None
 
 def notify_views():
+    global public_revision
     with stream_lock:
+        public_revision += 1
         for signal, loop in stream_listeners.items():
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(signal.set)
 
-async def auction_events():
-    signal = asyncio.Event()
+def remove_stream(signal):
     with stream_lock:
-        stream_listeners[signal] = asyncio.get_running_loop()
+        stream_listeners.pop(signal, None)
+
+async def auction_events(signal):
     try:
         yield 'retry: 1000\nevent: update\ndata: {}\n\n'
         while True:
@@ -95,8 +110,40 @@ async def auction_events():
                 signal.clear()
                 yield 'event: update\ndata: {}\n\n'
     finally:
-        with stream_lock:
-            del stream_listeners[signal]
+        remove_stream(signal)
+
+class MinuteLimit:
+    def __init__(self):
+        self.lock = Lock()
+        self.minute = None
+        self.counts = {}
+
+    def check(self, key, maximum, message):
+        now = int(time.time())
+        minute = now // 60
+        with self.lock:
+            if self.minute != minute:
+                self.minute = minute
+                self.counts.clear()
+            used = self.counts.get(key, 0)
+            if used >= maximum or (key not in self.counts and len(self.counts) >= 4096):
+                raise HTTPException(429, message, headers={'Retry-After': str(60 - now % 60)})
+            self.counts[key] = used + 1
+
+login_limit = MinuteLimit()
+bid_limit = MinuteLimit()
+
+def client_key(r):
+    host = r.client.host if r.client else 'unknown'
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 4:
+        return str(address)
+    if address.ipv4_mapped:
+        return str(address.ipv4_mapped)
+    return str(ip_network((address, 64), strict=False))
 
 @contextmanager
 def db(write=False, notify=True):
@@ -121,7 +168,6 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,created TEXT NOT NULL,action TEXT NOT NULL,tree INTEGER,detail TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     INSERT OR IGNORE INTO settings VALUES('paused','0');
-    CREATE TABLE IF NOT EXISTS limits(client TEXT PRIMARY KEY,minute INTEGER NOT NULL,count INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS staff_sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS trashed_lots(tree INTEGER PRIMARY KEY REFERENCES trees(id), removed_at TEXT NOT NULL, batch TEXT);
     CREATE VIEW IF NOT EXISTS numbered_lots AS
@@ -164,6 +210,7 @@ def amount(v):
     except (ValueError,InvalidOperation,TypeError): fail(400,'Ungültiger Eurobetrag.')
 def clean(v,n,required=True):
     if not isinstance(v,str) or len(v.strip())>n or (required and not v.strip()): fail(400,'Ungültige Eingabe.')
+    if re.search(r'[\ud800-\udfff]', v): fail(400, 'Ungültige Eingabe.')
     return v.strip()
 
 def auction_timing(c):
@@ -250,27 +297,72 @@ def require_admin(role=Depends(auth)):
         fail(403, 'Diese Funktion ist der Auktionsleitung vorbehalten.')
 
 def secure_staff_cookie(r):
-    return r.url.scheme == 'https' or r.url.hostname not in ('localhost', '127.0.0.1', '::1')
-@app.middleware('http')
-async def protection(r:Request,call_next):
-    if r.method=='POST':
-        if r.headers.get('x-auction-request')!='1' or not r.headers.get('content-type','').startswith('application/json'):
-            return JSONResponse({'detail':'Ungültige Anfrage.'},403)
-        origin=r.headers.get('origin')
-        if origin and origin not in PUBLIC_ORIGINS and origin != str(r.base_url).rstrip('/'):
-            return JSONResponse({'detail':'Fremde Herkunft.'},403)
-        # Enforce body cap even for chunked requests, before JSON decoding.
-        try:
-            size=int(r.headers.get('content-length','0'))
-            if size<0 or size>12_000_000: raise ValueError()
-        except ValueError: return JSONResponse({'detail':'Datei zu groß.'},413)
-        if not r.headers.get('content-length'): return JSONResponse({'detail':'Content-Length erforderlich.'},411)
-    res=await call_next(r)
-    res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow','Permissions-Policy':'camera=(self), microphone=()', 'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
-    return res
+    return PUBLIC.startswith('https://') or r.url.scheme == 'https' or r.url.hostname not in ('localhost', '127.0.0.1', '::1')
+
+SECURITY_HEADERS = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Permissions-Policy': 'camera=(self), microphone=()',
+    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+                               "img-src 'self' blob: data:; media-src 'self' blob:; "
+                               "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+}
+
+class RequestProtection:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+
+        async def secure_send(message):
+            if message['type'] == 'http.response.start':
+                headers = MutableHeaders(scope=message)
+                headers.setdefault('Cache-Control', 'no-store')
+                headers.update(SECURITY_HEADERS)
+            await send(message)
+
+        if scope['method'] != 'POST':
+            return await self.app(scope, receive, secure_send)
+
+        async def reject(status, detail):
+            response = JSONResponse({'detail': detail}, status_code=status)
+            await response(scope, receive, secure_send)
+
+        request = Request(scope)
+        media_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
+        if request.headers.get('x-auction-request') != '1' or media_type != 'application/json':
+            return await reject(403, 'Ungültige Anfrage.')
+        origin = request.headers.get('origin')
+        if origin and origin not in PUBLIC_ORIGINS and origin != str(request.base_url).rstrip('/'):
+            return await reject(403, 'Fremde Herkunft.')
+        length = request.headers.get('content-length')
+        if length is None:
+            return await reject(411, 'Content-Length erforderlich.')
+        ceiling = 12_000_000 if request.url.path == '/api/admin/tree' else 32_768
+        if not re.fullmatch(r'[0-9]{1,10}', length) or int(length) > ceiling:
+            return await reject(413, 'Anfrage zu groß.')
+
+        total = 0
+
+        async def limited_receive():
+            nonlocal total
+            message = await receive()
+            if message['type'] == 'http.request':
+                total += len(message.get('body', b''))
+                if total > ceiling:
+                    fail(413, 'Anfrage zu groß.')
+            return message
+
+        return await self.app(scope, limited_receive, secure_send)
+
+app.add_middleware(RequestProtection)
 @app.exception_handler(HTTPException)
 async def errors(r,exc): return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
-def rows(c, private=False, include_demo=False, draft_id=None):
+def rows(c, private=False, include_demo=False, include_drafts=False):
     result=[]; p=paused(c)
     galleries = {}
     for entry in c.execute('SELECT tree,id FROM tree_gallery ORDER BY tree,position,id'):
@@ -282,7 +374,7 @@ def rows(c, private=False, include_demo=False, draft_id=None):
         if t['status'] == 'demo' and not (private or include_demo):
             continue
         if t['status'] == 'draft' and not private:
-            if t['id'] == draft_id:
+            if include_drafts:
                 result.append({'id': t['id'], 'lot_number': t['lot_number'], 'title': t['title'], 'status': 'draft'})
             continue
         photos = galleries.get(t['id'], [0] if t['photo'] else [])
@@ -309,6 +401,7 @@ def admin_page(r: Request):
 
 @app.post('/api/admin/login')
 def login(p: dict, r: Request):
+    login_limit.check(client_key(r), 10, 'Zu viele Anmeldeversuche. Bitte warte kurz.')
     password = p.get('password')
     supplied = password.encode('utf-8', 'surrogatepass') if isinstance(password, str) else b''
     if hmac.compare_digest(supplied, PASSWORD.encode()):
@@ -318,9 +411,6 @@ def login(p: dict, r: Request):
         role = 'team'
         session_password = TEAM_PASSWORD
     else:
-        client = r.client.host if r.client else 'unknown'
-        with db(True, notify=False) as c:
-            count_attempt(c, f'admin-login:{client}', 10, 'Zu viele Anmeldeversuche. Bitte warte kurz.')
         fail(401, 'Das Passwort stimmt nicht.')
     token = secrets.token_urlsafe(32)
     now = int(time.time())
@@ -352,7 +442,42 @@ def assets(name:str):
         return FileResponse(ROOT / 'assets' / name, media_type=media_type)
     fail(404, 'Nicht gefunden')
 
-def linked_lot_id(c, number, ref):
+@dataclass(frozen=True)
+class PublicSnapshot:
+    revision: int
+    info: dict
+    lots: dict
+    numbers: dict
+    catalog: bytes
+
+def cached_public_snapshot():
+    snapshot = public_cache
+    with stream_lock:
+        if snapshot is None or snapshot.revision != public_revision:
+            return None
+    if snapshot.info['closed_at'] or not deadline_passed(snapshot.info, utc_now()):
+        return snapshot
+    return None
+
+def public_snapshot():
+    global public_cache
+    with public_cache_lock:
+        snapshot = cached_public_snapshot()
+        if snapshot is not None:
+            return snapshot
+        close_due_auction()
+        with stream_lock:
+            revision = public_revision
+        with db() as c:
+            c.execute('BEGIN')
+            lots = {lot['id']: lot for lot in rows(c, include_demo=True, include_drafts=True)}
+            numbers = {row['lot_number']: row['id'] for row in c.execute('SELECT lot_number,id FROM numbered_lots')}
+            info = {'paused': paused(c), 'terms': TERMS, 'organizer': ORGANIZER, 'contact': CONTACT, **auction_timing(c)}
+        visible = [lot for lot in lots.values() if lot['status'] not in ('demo', 'draft')]
+        public_cache = PublicSnapshot(revision, info, lots, numbers, JSONResponse({**info, 'trees': visible}).body)
+        return public_cache
+
+def linked_lot_id(snapshot, number, ref):
     if not 1 <= number < 2**63:
         return None
     if ref is not None:
@@ -360,30 +485,36 @@ def linked_lot_id(c, number, ref):
             return None
         id = int(ref)
     else:
-        numbered = c.execute('SELECT id FROM numbered_lots WHERE lot_number=?', (number,)).fetchone()
         # Older QR codes used the database ID as the path.
-        id = numbered['id'] if numbered else number
-    lot = c.execute(
-        'SELECT id FROM trees WHERE id=? AND id NOT IN (SELECT tree FROM trashed_lots)', (id,),
-    ).fetchone()
-    return lot['id'] if lot else None
+        id = snapshot.numbers.get(number, number)
+    return id if id in snapshot.lots else None
 
 @app.get('/api/trees')
-def public_data(include_demo: bool = False, draft_id: int | None = None,
-                lot_number: int | None = None, ref: str | None = None):
-    close_due_auction()
-    with db() as c:
-        c.execute('BEGIN')
-        selected = linked_lot_id(c, lot_number, ref) if lot_number is not None else draft_id
-        view = {'trees': rows(c, include_demo=include_demo, draft_id=selected), 'paused': paused(c),
-                'terms': TERMS, 'organizer': ORGANIZER, 'contact': CONTACT, **auction_timing(c)}
-        if lot_number is not None:
-            view['selected_lot'] = selected
-        return view
+async def public_data(include_demo: bool = False, draft_id: int | None = None,
+                      lot_number: int | None = None, ref: str | None = None):
+    snapshot = cached_public_snapshot()
+    if snapshot is None:
+        snapshot = await run_in_threadpool(public_snapshot)
+    if not include_demo and draft_id is None and lot_number is None:
+        return Response(snapshot.catalog, media_type='application/json')
+    selected = linked_lot_id(snapshot, lot_number, ref) if lot_number is not None else draft_id
+    visible = [lot for lot in snapshot.lots.values()
+               if (lot['status'] != 'draft' or lot['id'] == selected)
+               and (lot['status'] != 'demo' or include_demo)]
+    view = {**snapshot.info, 'trees': visible}
+    if lot_number is not None:
+        view['selected_lot'] = selected
+    return view
 
 @app.get('/api/events')
 async def events():
-    return StreamingResponse(auction_events(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
+    signal = asyncio.Event()
+    with stream_lock:
+        if len(stream_listeners) >= MAX_LIVE_CONNECTIONS:
+            raise HTTPException(503, 'Live-Verbindung ausgelastet.', headers={'Retry-After': '5'})
+        stream_listeners[signal] = asyncio.get_running_loop()
+    return StreamingResponse(auction_events(signal), media_type='text/event-stream',
+                             headers={'X-Accel-Buffering': 'no'}, background=BackgroundTask(remove_stream, signal))
 
 @app.get('/api/presentation')
 def presentation_data(_=Depends(auth)):
@@ -475,13 +606,14 @@ def save_deadline(p: dict, _=Depends(require_admin)):
 @app.get('/photo/{id}')
 def photo(id: int, r: Request):
     with db() as c:
+        c.execute('BEGIN')
         lot = tree(c, id)
         if lot['status'] == 'draft' and signed_in(r) != 'admin':
             fail(404, 'Kein Bild')
         cover = c.execute('SELECT image FROM tree_gallery WHERE tree=? ORDER BY position,id LIMIT 1', (id,)).fetchone()
         image = cover['image'] if cover else lot['photo']
         if not image: fail(404,'Kein Bild')
-        return Response(image,media_type='image/jpeg')
+        return photo_response(image, r, private=lot['status'] == 'draft')
 @app.get('/photo/{id}/{photo_id}')
 def gallery_photo(id: int, photo_id: int, r: Request):
     with db() as c:
@@ -492,7 +624,18 @@ def gallery_photo(id: int, photo_id: int, r: Request):
         ).fetchone()
         if not image or (image['status'] == 'draft' and signed_in(r) != 'admin'):
             fail(404, 'Kein Bild')
-        return Response(image['image'], media_type='image/jpeg')
+        return photo_response(image['image'], r, private=image['status'] == 'draft')
+
+def photo_response(image, r, private):
+    if private:
+        return Response(image, media_type='image/jpeg')
+    etag = '"' + hashlib.blake2s(image).hexdigest() + '"'
+    headers = {'ETag': etag, 'Cache-Control': 'public, no-cache, must-revalidate'}
+    sent_tags = {tag.strip().removeprefix('W/') for tag in r.headers.get('if-none-match', '').split(',')}
+    if etag in sent_tags or '*' in sent_tags:
+        return Response(status_code=304, headers=headers)
+    return Response(image, media_type='image/jpeg', headers=headers)
+
 @app.get('/qr/{id}')
 def qr(id: int, r: Request, _=Depends(require_admin)):
     path = '/'
@@ -514,8 +657,8 @@ def image_bytes(value):
     try:
         raw=base64.b64decode(value.split(',',1)[1],validate=True)
         if len(raw)>8_000_000: raise ValueError()
-        with Image.open(io.BytesIO(raw)) as im:
-            if im.format not in ('JPEG','PNG','WEBP') or im.width*im.height>20_000_000: raise ValueError()
+        with Image.open(io.BytesIO(raw), formats=('JPEG', 'PNG', 'WEBP')) as im:
+            if im.width*im.height>20_000_000: raise ValueError()
             im=ImageOps.exif_transpose(im).convert('RGB'); im.thumbnail((1600,1600)); b=io.BytesIO(); im.save(b,'JPEG',quality=84); return b.getvalue()
     except Exception: fail(400,'Bild ungültig. JPG, PNG oder WebP bis 8 MB verwenden.')
 
@@ -579,7 +722,16 @@ def create_demo(_=Depends(require_admin)):
         return {'id': id}
 
 @app.post('/api/admin/tree')
-def save_tree(p:dict,_=Depends(require_admin)):
+async def save_tree(r: Request, _=Depends(require_admin)):
+    try:
+        payload = await r.json()
+    except (ValueError, RecursionError):
+        fail(400, 'Ungültige Anfrage.')
+    if not isinstance(payload, dict):
+        fail(422, 'Ungültige Eingabe.')
+    return await run_in_threadpool(save_tree_data, payload)
+
+def save_tree_data(p):
     title=clean(p.get('title'),100); description=clean(p.get('description',''),1000,False); start=amount(p.get('start'))
     gallery = gallery_data(p) if 'gallery' in p else None
     photo = None if gallery is not None else image_bytes(p.get('photo'))
@@ -718,47 +870,46 @@ def add_bid(c,id,p,source):
     bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,received_at.isoformat(),TERMS,rid)).lastrowid
     audit(c,'Gebot '+source,id,str(bid)); return {'id':bid,'amount':a,'void':False}
 
-def count_attempt(c, client, cap, message):
-    minute = int(time.time() // 60)
-    c.execute('DELETE FROM limits WHERE minute<?', (minute - 2,))
-    old = c.execute('SELECT count,minute FROM limits WHERE client=?', (client,)).fetchone()
-    count = old['count'] + 1 if old and old['minute'] == minute else 1
-    if count > cap:
-        fail(429, message)
-    c.execute('INSERT OR REPLACE INTO limits VALUES(?,?,?)', (client, minute, count))
-
-def accept_bid(id, payload, source, client=None):
-    rejected = None
-    changed = False
+def accept_bid(id, payload, source):
     with db(True, notify=False) as c:
-        if client is not None:
-            cap = int(os.environ.get('BIDS_PER_IP_MINUTE', '60'))
-            count_attempt(c, client, cap, 'Zu viele Gebote. Bitte kurz warten.')
-        before_bid = c.total_changes
-        # A refused bid still counts towards the rate limit.
-        c.execute('SAVEPOINT bid_attempt')
-        try:
-            result = add_bid(c, id, payload, source)
-        except HTTPException as error:
-            c.execute('ROLLBACK TO bid_attempt')
-            rejected = error
-        else:
-            changed = c.total_changes > before_bid
-        c.execute('RELEASE bid_attempt')
-    if rejected:
-        raise rejected
+        result = add_bid(c, id, payload, source)
+        changed = c.total_changes > 0
     if changed:
         notify_views()
     return result
 
+async def queue_bid(id, payload, source):
+    busy = 'Gerade gehen viele Gebote ein. Bitte versuche es gleich erneut.'
+    online = source == 'online'
+    if online and not online_bid_slots.acquire(blocking=False):
+        raise HTTPException(503, busy, headers={'Retry-After': '1'})
+    if not bid_slots.acquire(blocking=False):
+        if online:
+            online_bid_slots.release()
+        raise HTTPException(503, busy, headers={'Retry-After': '1'})
+
+    def release(_):
+        bid_slots.release()
+        if online:
+            online_bid_slots.release()
+
+    try:
+        pending = bid_queue.submit(accept_bid, id, payload, source)
+    except BaseException:
+        release(None)
+        raise
+    pending.add_done_callback(release)
+    return await asyncio.wrap_future(pending)
+
 @app.post('/api/bid/{id}')
 async def bid(id: int, p: dict, r: Request):
-    client = r.client.host if r.client else 'unknown'
-    return await asyncio.get_running_loop().run_in_executor(bid_queue, accept_bid, id, p, 'online', client)
+    cap = int(os.environ.get('BIDS_PER_IP_MINUTE', '60'))
+    bid_limit.check(client_key(r), cap, 'Zu viele Gebote. Bitte kurz warten.')
+    return await queue_bid(id, p, 'online')
 
 @app.post('/api/admin/bid/{id}')
 async def manual(id: int, p: dict, _=Depends(auth)):
-    return await asyncio.get_running_loop().run_in_executor(bid_queue, accept_bid, id, p, 'analog')
+    return await queue_bid(id, p, 'analog')
 @app.post('/api/admin/void/{id}')
 def void(id:int,p:dict,_=Depends(require_admin)):
     reason=clean(p.get('reason'),300)
@@ -807,11 +958,19 @@ def export(_=Depends(require_admin)):
     import csv
     s=io.StringIO(); w=csv.writer(s,delimiter=';'); w.writerow(['Los','Baum','Status','Name','Telefon','EUR','Quelle','Zeit'])
     def safe(v):
-        v=str(v); return "'"+v if v.lstrip().startswith(('=','+','-','@','\t','\r','\n')) else v
+        text = str(v)
+        if text.startswith(('\t', '\r', '\n')) or normalize('NFKC', text).lstrip().startswith(('=', '+', '-', '@')):
+            return "'" + text
+        return text
     close_due_auction()
     with db() as c:
         c.execute('BEGIN')
-        for t in rows(c,True):
-            b=t['winner'];
-            if t['status']=='closed' and b: w.writerow([t['lot_number'],safe(t['title']),t['status'],safe(b['name']),safe(b['phone']),f"{b['amount']/100:.2f}".replace('.',','),b['source'],b['created']])
+        for t in c.execute("""
+            SELECT id,lot_number,title,status FROM numbered_lots
+            WHERE status='closed' AND id NOT IN (SELECT tree FROM trashed_lots) ORDER BY id
+        """):
+            b = winner(c, t['id'])
+            if b:
+                w.writerow([t['lot_number'], safe(t['title']), t['status'], safe(b['name']), safe(b['phone']),
+                            f"{b['amount']/100:.2f}".replace('.', ','), b['source'], b['created']])
     return Response('\ufeff'+s.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="zuschlaege.csv"'})
