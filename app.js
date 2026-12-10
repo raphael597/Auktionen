@@ -1543,7 +1543,8 @@ $('#privacy').onclick = () => {
   if (!details) return;
   showModal('Datenschutz & Teilnahme', `<div class="privacy-copy">
     <p>Verantwortlich: ${escape(details.organizer)}<br>Kontakt: ${escape(details.contact)}</p>
-    <p>Wir verarbeiten Namen, wahlweise Telefonnummer oder E-Mail-Adresse, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger sind die Auktionsleitung und ggf. Hosting-Dienstleister. Daten werden nach Abwicklung gelöscht, soweit keine Aufbewahrungspflichten entgegenstehen.</p>
+    <p>Wir verarbeiten Namen, wahlweise Telefonnummer oder E-Mail-Adresse, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger sind die Auktionsleitung und ggf. Hosting-Dienstleister.</p>
+    <p>Wir speichern die für die Teilnahme erhobenen Daten bis zum Ende der Auktion. <strong>Innerhalb von 24 Stunden nach Auktionsende</strong> nehmen wir die Auktionswebsite offline und löschen alle dort gespeicherten personenbezogenen Auktionsdaten unwiderruflich.</p>
     <p>Betroffene können Auskunft, Berichtigung, Löschung, Einschränkung und ggf. Datenübertragbarkeit verlangen und sich bei einer Datenschutzaufsicht beschweren. Soweit die Verarbeitung auf berechtigtem Interesse beruht, besteht ein Widerspruchsrecht.</p>
     <p>${escape(details.terms)} ${data?.closes_at ? 'Zum Auktionsende zählt das höchste gültige Gebot.' : 'Der Zuschlag wird von der Leitung erteilt.'} Die Mindeststeigerung beträgt 1 €. Bezahlt wird vor Ort. Fehlerhafte Gebote können vor Auktionsende nachvollziehbar storniert werden.</p>
     </div>`);
