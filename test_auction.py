@@ -157,6 +157,27 @@ class AuctionTests(unittest.TestCase):
         with patch('app.PASSWORD', team_password), patch('app.TEAM_PASSWORD', ''):
             self.assertEqual(self.client.get('/api/admin').status_code, 401)
 
+    def test_lot_location_can_be_set_changed_and_cleared(self):
+        path = '/api/admin/tree'
+        fields = {'title': 'Baum mit Standort', 'start': '10'}
+        created = self.post(path, {**fields, 'location': '  Raum 104  '}, True)
+        self.assertEqual(created.status_code, 200, created.text)
+        lot_id = created.json()['id']
+
+        def public_lot():
+            return next(lot for lot in self.client.get('/api/trees').json()['trees'] if lot['id'] == lot_id)
+
+        self.assertEqual(public_lot()['location'], 'Raum 104')
+        fields['id'] = lot_id
+        self.assertEqual(self.post(path, {**fields, 'location': 'Aula'}, True).status_code, 200)
+        self.assertEqual(public_lot()['location'], 'Aula')
+        self.assertEqual(self.post(path, {**fields, 'description': 'Neue Beschreibung'}, True).status_code, 200)
+        self.assertEqual(public_lot()['location'], 'Aula')
+        self.assertEqual(self.post(path, {**fields, 'location': 'R' * 121}, True).status_code, 400)
+        self.assertEqual(public_lot()['location'], 'Aula')
+        self.assertEqual(self.post(path, {**fields, 'location': ''}, True).status_code, 200)
+        self.assertEqual(public_lot()['location'], '')
+
     def test_prepared_lots_have_stable_qr_codes_before_photos_and_publication(self):
         created = self.post('/api/admin/prepare-lots', {}, True)
         self.assertEqual(created.status_code, 200)
@@ -178,14 +199,16 @@ class AuctionTests(unittest.TestCase):
         image = io.BytesIO()
         Image.new('RGB', (32, 32), 'green').save(image, 'PNG')
         photo = 'data:image/png;base64,' + base64.b64encode(image.getvalue()).decode()
-        edited = self.post('/api/admin/tree', {'id': lot_id, 'title': 'Bergfichte', 'start': '22',
+        edited = self.post('/api/admin/tree', {'id': lot_id, 'title': 'Bergfichte', 'start': '22', 'location': 'Foyer',
                                                'gallery': [photo], 'previous_gallery': []}, True)
         self.assertEqual(edited.status_code, 200, edited.text)
+        draft = next(lot for lot in self.client.get(draft_api).json()['trees'] if lot['id'] == lot_id)
+        self.assertNotIn('location', draft)
         self.assertEqual(self.client.get(f'/photo/{lot_id}').status_code, 404)
         self.assertEqual(self.admin.get(f'/photo/{lot_id}').status_code, 200)
         self.assertEqual(self.post(f'/api/admin/status/{lot_id}', {'action': 'publish'}, True).status_code, 200)
         lot = next(lot for lot in self.client.get(draft_api).json()['trees'] if lot['id'] == lot_id)
-        self.assertEqual((lot['title'], lot['status'], lot['start']), ('Bergfichte', 'open', 2200))
+        self.assertEqual((lot['title'], lot['status'], lot['start'], lot['location']), ('Bergfichte', 'open', 2200, 'Foyer'))
         self.assertEqual(self.client.get(f'/photo/{lot_id}/{lot["photos"][0]}').status_code, 200)
         self.assertEqual(self.admin.get(qr_path).content, original_qr)
         self.assertEqual(self.post('/api/admin/prepare-lots', {}, True).json()['ids'], ids)

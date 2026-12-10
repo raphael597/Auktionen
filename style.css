@@ -166,6 +166,8 @@ a.lot-card:hover { border-color: var(--line-control); box-shadow: 0 5px 18px #0e
 .status--closed::before { border-radius: 2px; }
 .status--paused::before { background: none; border: 1.5px solid currentColor; }
 .lot-body h3 { margin-top: 12px; overflow-wrap: anywhere; }
+.lot-location { display: flex; align-items: start; gap: 5px; margin-top: 5px; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.lot-location .icon { flex: none; width: 16px; height: 16px; margin-top: 2px; }
 .lot-desc { margin-top: 5px; color: var(--ink-2); font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .lot-desc:empty { display: none; }
 .lot-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 17px; }
@@ -190,11 +192,14 @@ a.lot-card:hover { border-color: var(--line-control); box-shadow: 0 5px 18px #0e
   border-radius: 20px;
 }
 .gallery-track::-webkit-scrollbar { display: none; }
-.gallery-slide { flex: 0 0 100%; scroll-snap-align: start; border-radius: 0; }
+.gallery-slide { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; border-radius: 0; }
+.gallery-open { position: relative; display: block; width: 100%; padding: 0; border: 0; cursor: zoom-in; }
+.gallery-open:focus-visible { outline-offset: -4px; }
+.gallery-expand { position: absolute; top: 10px; right: 12px; display: grid; width: 40px; height: 40px; place-items: center; border-radius: 50%; color: var(--ink); background: var(--paper); box-shadow: 0 2px 8px #0e0e0d1a; }
 .gallery-prev, .gallery-next { position: absolute; top: 50%; translate: 0 -50%; background: var(--paper); box-shadow: 0 2px 8px #0e0e0d1a; }
 .gallery-prev { left: 10px; }
 .gallery-next { right: 10px; }
-.gallery-count { position: absolute; bottom: 10px; right: 12px; padding: 3px 9px; border-radius: 20px; color: var(--paper); background: #0e0e0dbd; font-size: 13px; font-variant-numeric: tabular-nums; }
+.gallery-count { position: absolute; bottom: 10px; right: 12px; padding: 3px 9px; border-radius: 20px; color: var(--paper); background: #0e0e0dbd; font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; }
 .gallery-thumbs { display: flex; gap: 7px; padding: 6px 3px; margin: 4px -3px 0; overflow-x: auto; }
 .gallery-thumbs button { flex: 0 0 59px; height: 52px; border: 1px solid var(--line); background: var(--wash); padding: 2px; border-radius: 8px; overflow: hidden; }
 .gallery-thumbs button[aria-current] { border: 2px solid var(--ink); }
@@ -296,6 +301,15 @@ dialog::backdrop { background: #0e0e0d61; }
 body:has(dialog[open]) { overflow: hidden; }
 .modal-top { display: flex; justify-content: end; margin: -7px -10px -32px 0; }
 #modal-title { min-height: 38px; padding-right: 47px; font-size: clamp(25px, 4vw, 30px); overflow-wrap: anywhere; }
+.modal--photos { width: min(1200px, calc(100% - 16px)); height: min(94dvh, 960px); max-height: none; margin: auto; padding: 12px; border-radius: 16px; }
+.modal--photos::before { display: none; }
+.modal--photos::backdrop { background: #0e0e0dc7; }
+.modal--photos .modal-top { position: absolute; top: 12px; right: 12px; z-index: 1; margin: 0; }
+.modal--photos #modal-content { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; height: 100%; }
+.modal--photos #modal-title { min-height: 44px; padding: 6px 54px 0 4px; font-size: clamp(18px, 3vw, 25px); }
+.modal--photos .gallery, .modal--photos .gallery-stage { display: grid; min-width: 0; min-height: 0; }
+.modal--photos .gallery-track { border-radius: 10px; outline-offset: -3px; background: var(--wash); }
+.photo-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .modal-description { margin: 7px 0 14px; color: var(--ink-2); overflow-wrap: anywhere; }
 .stack-form { display: grid; min-width: 0; gap: 12px; margin-top: 10px; }
 .field { display: grid; gap: 5px; min-width: 0; font-size: 14px; font-weight: 650; }
@@ -532,6 +546,9 @@ body:has(dialog[open]) { overflow: hidden; }
   .bid-correct { grid-column: 1 / -1; justify-self: start; }
   dialog { width: 100%; max-height: 93dvh; max-width: none; margin: auto 0 0; padding: 21px 19px max(19px, env(safe-area-inset-bottom)); border-radius: 19px 19px 0 0; }
   dialog::before { content: ''; display: block; width: 34px; height: 3px; margin: -12px auto 10px; background: var(--line-control); border-radius: 4px; }
+  .modal--photos { width: 100%; padding-inline: 0; }
+  .modal--photos #modal-title { padding-left: 12px; }
+  .modal--photos .gallery-track { border-radius: 0; }
 }
 @media (max-width: 365px) {
   .admin .header-link { max-width: 58px; line-height: 1.1; }

@@ -38,7 +38,9 @@ const paths = {
   back: 'M19 12H5m6-6-6 6 6 6',
   check: 'm5 12.5 4.5 4.5L19 7.5',
   down: 'm7 10 5 5 5-5',
+  expand: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
   plus: 'M12 5.5v13M5.5 12h13',
+  pin: 'M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Zm-5 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
   tree: 'M12 3 6.5 10H9l-5 7h16l-5-7h2.5L12 3Zm0 14v4',
   search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1.5 4.5 4 4',
   qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z',
@@ -171,6 +173,9 @@ function lotImage(lot, eager = false) {
     ? `<img src="${photoUrl(lot.id, lot.photos[0])}" alt="${escape(lot.title)}" ${eager ? 'fetchpriority="high"' : 'loading="lazy"'}>`
     : `<div class="lot-placeholder" role="img" aria-label="Kein Foto vorhanden">${icon('tree')}</div>`;
 }
+function lotLocation(lot) {
+  return lot.location ? `<p class="lot-location">${icon('pin')}<span>${escape(lot.location)}</span></p>` : '';
+}
 function notice(element, message, error = false) {
   element.textContent = message;
   element.className = error ? 'notice notice--error' : 'notice notice--success';
@@ -193,7 +198,7 @@ function showModal(title, content, opener = document.activeElement) {
   scanner?.abort();
   scanner = undefined;
   modalContent.innerHTML = `<h2 id="modal-title">${escape(title)}</h2>${content}`;
-  modal.classList.remove('printing', 'printing--flyers');
+  modal.classList.remove('printing', 'printing--flyers', 'modal--photos');
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
@@ -204,8 +209,8 @@ function showEmpty(title, description, action = '') {
 function visibleLots() {
   const query = search.trim().toLocaleLowerCase('de');
   return data.trees.filter(lot => {
-    const title = `${lot.title} Los ${lot.lot_number} ${displayNumber(lot.lot_number)}`.toLocaleLowerCase('de');
-    return title.includes(query);
+    const text = `${lot.title} Los ${lot.lot_number} ${displayNumber(lot.lot_number)} ${lot.location ?? ''}`;
+    return text.toLocaleLowerCase('de').includes(query);
   });
 }
 function deadlineText() {
@@ -268,6 +273,7 @@ function renderCatalogLots() {
       <div class="lot-body">
         <div class="lot-meta"><span class="lot-number">Los ${displayNumber(lot.lot_number)}</span>${badge(lot)}</div>
         <h3>${escape(lot.title)}</h3>
+        ${lotLocation(lot)}
         <p class="lot-desc">${escape(lot.description)}</p>
         <div class="lot-footer">
           <div><span class="price-label">${priceLabel(lot)}</span><strong>${price(lot)}</strong></div>
@@ -411,6 +417,7 @@ function renderDetail() {
       <section class="detail-info" aria-labelledby="detail-title">
         <div class="lot-meta"><span class="lot-number" id="detail-number"></span><span id="detail-status"></span></div>
         <h1 id="detail-title"></h1>
+        <div id="detail-location"></div>
         <p class="detail-description muted" id="detail-description"></p>
         <div class="price-panel">
           <span class="price-label" id="detail-label"></span>
@@ -435,6 +442,7 @@ function renderDetail() {
   }
   $('#detail-number').textContent = `Los ${displayNumber(lot.lot_number)}`;
   $('#detail-title').textContent = lot.title;
+  $('#detail-location').innerHTML = lotLocation(lot);
   $('#detail-description').textContent = lot.description;
   $('#detail-description').hidden = !lot.description;
   $('#detail-status').innerHTML = badge(lot);
@@ -459,62 +467,98 @@ function renderDetail() {
 }
 
 function renderGallery(media, lot) {
-  if (lot.photos.length < 2) {
+  if (!lot.photos.length) {
     media.innerHTML = `<div class="detail-media">${lotImage(lot, true)}</div>`;
     return;
   }
   const photos = lot.photos;
   media.innerHTML = `<section class="gallery" aria-label="Bildergalerie">
-    <div class="gallery-stage">
-      <div class="gallery-track" tabindex="0" aria-label="Bilder durchblättern">
-        ${photos.map((photo, index) => `<div class="detail-media gallery-slide">
-          <img src="${photoUrl(lot.id, photo)}" alt="${escape(lot.title)} · Bild ${index + 1}"
-            ${index === 0 ? 'fetchpriority="high"' : 'loading="lazy"'}>
-        </div>`).join('')}
-      </div>
-      <button class="icon-button gallery-prev" type="button" aria-label="Vorheriges Bild">${icon('back')}</button>
-      <button class="icon-button gallery-next" type="button" aria-label="Nächstes Bild">${icon('arrow')}</button>
-      <span class="gallery-count" role="status"></span>
-    </div>
-    <div class="gallery-thumbs">
+    ${galleryStage(lot)}
+    ${photos.length > 1 ? `<div class="gallery-thumbs">
       ${photos.map((photo, index) => `<button type="button" aria-label="Bild ${index + 1} anzeigen" data-index="${index}">
         <img src="${photoUrl(lot.id, photo)}" alt="" loading="lazy">
       </button>`).join('')}
-    </div></section>`;
-  const track = media.querySelector('.gallery-track');
-  const thumbs = Array.from(media.querySelectorAll('[data-index]'));
-  const prev = media.querySelector('.gallery-prev');
-  const next = media.querySelector('.gallery-next');
-  const count = media.querySelector('.gallery-count');
-  let active = 0;
+    </div>` : ''}</section>`;
+  const gallery = media.querySelector('.gallery');
+  bindGallery(gallery);
+  gallery.querySelectorAll('.gallery-open').forEach((button, index) => {
+    button.onclick = () => showGalleryPhoto(lot, index, button);
+  });
+}
+function galleryStage(lot, { expanded = false, start = 0 } = {}) {
+  const photos = lot.photos;
+  const multiple = photos.length > 1;
+  return `<div class="gallery-stage">
+    <div class="gallery-track" ${multiple ? 'tabindex="0" role="group" aria-label="Bilder durchblättern"' : ''}>
+      ${photos.map((photo, index) => {
+        const label = photos.length === 1 ? lot.title : `${lot.title} · Bild ${index + 1}`;
+        const image = `<img src="${photoUrl(lot.id, photo)}" alt="${escape(label)}"
+          ${index === start ? 'fetchpriority="high"' : 'loading="lazy"'} draggable="false">`;
+        return expanded ? `<div class="gallery-slide photo-frame">${image}</div>`
+          : `<button class="detail-media gallery-slide gallery-open" type="button" aria-haspopup="dialog"
+              aria-label="${multiple ? `Bild ${index + 1} vergrößern` : 'Foto vergrößern'}">
+              ${image}<span class="gallery-expand">${icon('expand')}</span>
+            </button>`;
+      }).join('')}
+    </div>
+    ${multiple ? `<button class="icon-button gallery-prev" type="button" aria-label="Vorheriges Bild">${icon('back')}</button>
+    <button class="icon-button gallery-next" type="button" aria-label="Nächstes Bild">${icon('arrow')}</button>
+    <span class="gallery-count" role="status"></span>` : ''}
+  </div>`;
+}
+function showGalleryPhoto(lot, index, opener) {
+  showModal(lot.title, `<section class="gallery" aria-label="Fotos in Großansicht">
+    ${galleryStage(lot, { expanded: true, start: index })}</section>`, opener);
+  modal.classList.add('modal--photos');
+  const gallery = modalContent.querySelector('.gallery');
+  bindGallery(gallery, index);
+  if (lot.photos.length > 1) gallery.querySelector('.gallery-track').focus({ preventScroll: true });
+}
+function bindGallery(gallery, start = 0) {
+  const track = gallery.querySelector('.gallery-track');
+  const length = track.children.length;
+  if (length < 2) return;
+  const openers = Array.from(track.querySelectorAll('.gallery-open'));
+  const thumbs = Array.from(gallery.querySelectorAll('[data-index]'));
+  const prev = gallery.querySelector('.gallery-prev');
+  const next = gallery.querySelector('.gallery-next');
+  const count = gallery.querySelector('.gallery-count');
+  let active = -1;
   function update(position) {
+    if (position === active) return;
     active = position;
+    openers.forEach((opener, index) => { opener.tabIndex = index === active ? 0 : -1; });
     thumbs.forEach((thumb, index) => {
       if (index === active) thumb.setAttribute('aria-current', 'true');
       else thumb.removeAttribute('aria-current');
     });
     prev.disabled = active === 0;
-    next.disabled = active === photos.length - 1;
-    count.textContent = `${active + 1} / ${photos.length}`;
+    next.disabled = active === length - 1;
+    count.textContent = `${active + 1} / ${length}`;
   }
   function select(index) {
-    const position = Math.max(0, Math.min(photos.length - 1, index));
+    const position = Math.max(0, Math.min(length - 1, index));
+    const focused = document.activeElement;
     track.scrollTo({ left: position * track.clientWidth, behavior: 'instant' });
     update(position);
+    if (openers.includes(focused)) openers[position].focus({ preventScroll: true });
+    if ((focused === prev && prev.disabled) || (focused === next && next.disabled)) {
+      track.focus({ preventScroll: true });
+    }
   }
   prev.onclick = () => select(active - 1);
   next.onclick = () => select(active + 1);
   thumbs.forEach((button, index) => { button.onclick = () => select(index); });
-  track.addEventListener('keydown', event => {
+  gallery.addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     select(active + (event.key === 'ArrowRight' ? 1 : -1));
   });
   track.addEventListener('scroll', () => {
     const position = Math.round(track.scrollLeft / track.clientWidth);
-    if (position !== active && position >= 0 && position < photos.length) update(position);
+    if (position >= 0 && position < length) update(position);
   }, { passive: true });
-  update(0);
+  select(start);
 }
 
 function renderAdmin() {
@@ -625,7 +669,7 @@ function renderTeam() {
       <div class="team-lot-header">
         <div class="team-photo">${lotImage(lot)}</div>
         <div><p class="team-lot-label">Los ${displayNumber(lot.lot_number)}${lot.status === 'closed' ? ' · Beendet' : ''}</p>
-        <h2>${escape(lot.title)}</h2></div>
+        <h2>${escape(lot.title)}</h2>${lotLocation(lot)}</div>
       </div>
       <div class="team-lot-bottom">
         <div class="team-price"><span>${lot.status === 'closed' && lot.highest === null ? 'Ohne Zuschlag' : priceLabel(lot)}</span>
@@ -707,6 +751,7 @@ function renderAdminLot(lot) {
         <button class="button button--secondary button--delete" type="button" data-action="trash-tree" data-id="${lot.id}">Löschen</button>
       </div>
     </div>
+    ${lotLocation(lot)}
     ${lot.description ? `<p class="desk-description muted">${escape(lot.description)}</p>` : ''}
     <div class="desk-price">
       <div><span class="price-label">${priceLabel(lot)}</span><strong class="big-price">${price(lot)}</strong></div>
@@ -1175,6 +1220,7 @@ function editLot(lot) {
   showModal(lot ? 'Los bearbeiten' : 'Los anlegen', `
     <form class="stack-form" id="edit-form">
       ${inputLabel('Name des Baums', `<input name="title" maxlength="100" required value="${escape(lot?.title)}">`)}
+      ${inputLabel('Standort (optional)', `<input name="location" maxlength="120" placeholder="z. B. Aula oder Raum 104" value="${escape(lot?.location)}">`)}
       ${inputLabel('Beschreibung', `<textarea name="description" rows="3" maxlength="1000">${escape(lot?.description)}</textarea>`)}
       ${inputLabel('Startpreis in Euro', `<input name="start" inputmode="decimal" required value="${lot ? inputEuro(lot.start) : '10,00'}"
         ${hasBids ? 'readonly aria-describedby="price-help"' : ''}>`)}
@@ -1554,7 +1600,7 @@ modal.addEventListener('close', () => {
   scanner?.abort();
   scanner = undefined;
   bidLot = undefined;
-  modal.classList.remove('printing', 'printing--flyers');
+  modal.classList.remove('printing', 'printing--flyers', 'modal--photos');
   if (returnFocus?.isConnected) {
     returnFocus.focus({ preventScroll: true });
   } else if (returnFocus?.classList.contains('team-bid')) {
