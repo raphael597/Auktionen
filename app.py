@@ -160,7 +160,7 @@ def db(write=False, notify=True):
     finally: c.close()
 with db() as c:
     c.execute('PRAGMA journal_mode=WAL')
-    c.executescript('''CREATE TABLE IF NOT EXISTS trees(id INTEGER PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL,start INTEGER NOT NULL CHECK(start>0),photo BLOB,status TEXT NOT NULL DEFAULT 'open');
+    c.executescript('''CREATE TABLE IF NOT EXISTS trees(id INTEGER PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL,start INTEGER NOT NULL CHECK(start>0),photo BLOB,status TEXT NOT NULL DEFAULT 'open',location TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS tree_gallery(id INTEGER PRIMARY KEY AUTOINCREMENT,tree INTEGER NOT NULL REFERENCES trees(id),position INTEGER NOT NULL,image BLOB NOT NULL);
     CREATE INDEX IF NOT EXISTS gallery_order ON tree_gallery(tree,position,id);
     CREATE TABLE IF NOT EXISTS bids(id INTEGER PRIMARY KEY,tree INTEGER NOT NULL REFERENCES trees(id),name TEXT NOT NULL,phone TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),source TEXT NOT NULL,created TEXT NOT NULL,consent TEXT NOT NULL,void INTEGER NOT NULL DEFAULT 0,reason TEXT,request_id TEXT UNIQUE NOT NULL,email TEXT NOT NULL DEFAULT '');
@@ -170,16 +170,20 @@ with db() as c:
     INSERT OR IGNORE INTO settings VALUES('paused','0');
     CREATE TABLE IF NOT EXISTS staff_sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS trashed_lots(tree INTEGER PRIMARY KEY REFERENCES trees(id), removed_at TEXT NOT NULL, batch TEXT);
-    CREATE VIEW IF NOT EXISTS numbered_lots AS
-        SELECT id,title,description,start,status,photo IS NOT NULL AS photo,
-               ROW_NUMBER() OVER (ORDER BY id) AS lot_number
-        FROM trees;
     INSERT OR IGNORE INTO settings(key,value) SELECT 'last_tree_id',COALESCE(MAX(id),0) FROM trees;
     UPDATE settings SET value=MAX(CAST(value AS INTEGER),(SELECT COALESCE(MAX(id),0) FROM trees))
     WHERE key='last_tree_id';''')
 with db(write=True, notify=False) as c:
     if not any(column['name'] == 'email' for column in c.execute('PRAGMA table_info(bids)')):
         c.execute("ALTER TABLE bids ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+    if not any(column['name'] == 'location' for column in c.execute('PRAGMA table_info(trees)')):
+        c.execute("ALTER TABLE trees ADD COLUMN location TEXT NOT NULL DEFAULT ''")
+    if not any(column['name'] == 'location' for column in c.execute('PRAGMA table_info(numbered_lots)')):
+        c.execute('DROP VIEW IF EXISTS numbered_lots')
+        c.execute('''CREATE VIEW numbered_lots AS
+            SELECT id,title,description,start,status,location,photo IS NOT NULL AS photo,
+                   ROW_NUMBER() OVER (ORDER BY id) AS lot_number
+            FROM trees''')
 def utc_now(): return datetime.now(timezone.utc)
 def now(): return utc_now().isoformat(timespec='seconds')
 def audit(c,action,tree=None,detail=''): c.execute('INSERT INTO audit(created,action,tree,detail) VALUES(?,?,?,?)',(now(),action,tree,detail))
@@ -193,13 +197,13 @@ def tree(c, id, include_trashed=False):
         fail(404, 'Baum nicht gefunden.')
     return t
 
-def insert_tree(c, title, description, start, photo=None, status='open'):
+def insert_tree(c, title, description, start, photo=None, status='open', *, location=''):
     # QR links use the persistent identifier even when a visible lot number is reused.
     c.execute("UPDATE settings SET value=CAST(value AS INTEGER)+1 WHERE key='last_tree_id'")
     id = int(c.execute("SELECT value FROM settings WHERE key='last_tree_id'").fetchone()['value'])
     c.execute(
-        'INSERT INTO trees(id,title,description,start,photo,status) VALUES(?,?,?,?,?,?)',
-        (id, title, description, start, photo, status),
+        'INSERT INTO trees(id,title,description,start,photo,status,location) VALUES(?,?,?,?,?,?,?)',
+        (id, title, description, start, photo, status, location),
     )
     return id
 
@@ -736,6 +740,7 @@ async def save_tree(r: Request, _=Depends(require_admin)):
 
 def save_tree_data(p):
     title=clean(p.get('title'),100); description=clean(p.get('description',''),1000,False); start=amount(p.get('start'))
+    location = clean(p['location'], 120, required=False) if 'location' in p else None
     gallery = gallery_data(p) if 'gallery' in p else None
     photo = None if gallery is not None else image_bytes(p.get('photo'))
     with db(True) as c:
@@ -749,10 +754,12 @@ def save_tree_data(p):
                 if cover:
                     c.execute('UPDATE tree_gallery SET image=? WHERE id=?', (photo,cover['id']))
                     photo = None
-            c.execute('UPDATE trees SET title=?,description=?,start=?,photo=COALESCE(?,photo) WHERE id=?',(title,description,start,photo,id)); audit(c,'Baum bearbeitet',id)
+            c.execute('''UPDATE trees SET title=?,description=?,start=?,photo=COALESCE(?,photo),
+                         location=COALESCE(?,location) WHERE id=?''', (title,description,start,photo,location,id))
+            audit(c, 'Baum bearbeitet', id)
         else:
             require_running(auction_timing(c), utc_now())
-            id = insert_tree(c, title, description, start, photo)
+            id = insert_tree(c, title, description, start, photo, location=location or '')
             audit(c, 'Baum angelegt', id)
         if gallery is not None:
             save_gallery(c,id,legacy_photo,*gallery)

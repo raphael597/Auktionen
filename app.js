@@ -39,6 +39,7 @@ const paths = {
   check: 'm5 12.5 4.5 4.5L19 7.5',
   down: 'm7 10 5 5 5-5',
   plus: 'M12 5.5v13M5.5 12h13',
+  pin: 'M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Zm-5 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
   tree: 'M12 3 6.5 10H9l-5 7h16l-5-7h2.5L12 3Zm0 14v4',
   search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1.5 4.5 4 4',
   qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z',
@@ -171,6 +172,9 @@ function lotImage(lot, eager = false) {
     ? `<img src="${photoUrl(lot.id, lot.photos[0])}" alt="${escape(lot.title)}" ${eager ? 'fetchpriority="high"' : 'loading="lazy"'}>`
     : `<div class="lot-placeholder" role="img" aria-label="Kein Foto vorhanden">${icon('tree')}</div>`;
 }
+function lotLocation(lot) {
+  return lot.location ? `<p class="lot-location">${icon('pin')}<span>${escape(lot.location)}</span></p>` : '';
+}
 function notice(element, message, error = false) {
   element.textContent = message;
   element.className = error ? 'notice notice--error' : 'notice notice--success';
@@ -204,8 +208,8 @@ function showEmpty(title, description, action = '') {
 function visibleLots() {
   const query = search.trim().toLocaleLowerCase('de');
   return data.trees.filter(lot => {
-    const title = `${lot.title} Los ${lot.lot_number} ${displayNumber(lot.lot_number)}`.toLocaleLowerCase('de');
-    return title.includes(query);
+    const text = `${lot.title} Los ${lot.lot_number} ${displayNumber(lot.lot_number)} ${lot.location ?? ''}`;
+    return text.toLocaleLowerCase('de').includes(query);
   });
 }
 function deadlineText() {
@@ -268,6 +272,7 @@ function renderCatalogLots() {
       <div class="lot-body">
         <div class="lot-meta"><span class="lot-number">Los ${displayNumber(lot.lot_number)}</span>${badge(lot)}</div>
         <h3>${escape(lot.title)}</h3>
+        ${lotLocation(lot)}
         <p class="lot-desc">${escape(lot.description)}</p>
         <div class="lot-footer">
           <div><span class="price-label">${priceLabel(lot)}</span><strong>${price(lot)}</strong></div>
@@ -411,6 +416,7 @@ function renderDetail() {
       <section class="detail-info" aria-labelledby="detail-title">
         <div class="lot-meta"><span class="lot-number" id="detail-number"></span><span id="detail-status"></span></div>
         <h1 id="detail-title"></h1>
+        <div id="detail-location"></div>
         <p class="detail-description muted" id="detail-description"></p>
         <div class="price-panel">
           <span class="price-label" id="detail-label"></span>
@@ -435,6 +441,7 @@ function renderDetail() {
   }
   $('#detail-number').textContent = `Los ${displayNumber(lot.lot_number)}`;
   $('#detail-title').textContent = lot.title;
+  $('#detail-location').innerHTML = lotLocation(lot);
   $('#detail-description').textContent = lot.description;
   $('#detail-description').hidden = !lot.description;
   $('#detail-status').innerHTML = badge(lot);
@@ -625,7 +632,7 @@ function renderTeam() {
       <div class="team-lot-header">
         <div class="team-photo">${lotImage(lot)}</div>
         <div><p class="team-lot-label">Los ${displayNumber(lot.lot_number)}${lot.status === 'closed' ? ' · Beendet' : ''}</p>
-        <h2>${escape(lot.title)}</h2></div>
+        <h2>${escape(lot.title)}</h2>${lotLocation(lot)}</div>
       </div>
       <div class="team-lot-bottom">
         <div class="team-price"><span>${lot.status === 'closed' && lot.highest === null ? 'Ohne Zuschlag' : priceLabel(lot)}</span>
@@ -707,6 +714,7 @@ function renderAdminLot(lot) {
         <button class="button button--secondary button--delete" type="button" data-action="trash-tree" data-id="${lot.id}">Löschen</button>
       </div>
     </div>
+    ${lotLocation(lot)}
     ${lot.description ? `<p class="desk-description muted">${escape(lot.description)}</p>` : ''}
     <div class="desk-price">
       <div><span class="price-label">${priceLabel(lot)}</span><strong class="big-price">${price(lot)}</strong></div>
@@ -1175,6 +1183,7 @@ function editLot(lot) {
   showModal(lot ? 'Los bearbeiten' : 'Los anlegen', `
     <form class="stack-form" id="edit-form">
       ${inputLabel('Name des Baums', `<input name="title" maxlength="100" required value="${escape(lot?.title)}">`)}
+      ${inputLabel('Standort (optional)', `<input name="location" maxlength="120" placeholder="z. B. Aula oder Raum 104" value="${escape(lot?.location)}">`)}
       ${inputLabel('Beschreibung', `<textarea name="description" rows="3" maxlength="1000">${escape(lot?.description)}</textarea>`)}
       ${inputLabel('Startpreis in Euro', `<input name="start" inputmode="decimal" required value="${lot ? inputEuro(lot.start) : '10,00'}"
         ${hasBids ? 'readonly aria-describedby="price-help"' : ''}>`)}

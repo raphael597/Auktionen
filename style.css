@@ -166,6 +166,8 @@ a.lot-card:hover { border-color: var(--line-control); box-shadow: 0 5px 18px #0e
 .status--closed::before { border-radius: 2px; }
 .status--paused::before { background: none; border: 1.5px solid currentColor; }
 .lot-body h3 { margin-top: 12px; overflow-wrap: anywhere; }
+.lot-location { display: flex; align-items: start; gap: 5px; margin-top: 5px; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.lot-location .icon { flex: none; width: 16px; height: 16px; margin-top: 2px; }
 .lot-desc { margin-top: 5px; color: var(--ink-2); font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .lot-desc:empty { display: none; }
 .lot-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 17px; }
