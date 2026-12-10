@@ -637,6 +637,12 @@ function renderTeam() {
   if (focused) (list.querySelector(`[data-id="${focused}"]`) ?? $('#scan-tree')).focus({ preventScroll: true });
 }
 
+function contactLink(bid) {
+  if (bid.email) {
+    return `<a href="mailto:${encodeURIComponent(bid.email).replace('%40', '@')}">${escape(bid.email)}</a>`;
+  }
+  return `<a href="tel:${escape(bid.phone)}">${escape(bid.phone)}</a>`;
+}
 function renderWinners(closedLots) {
   $('#auction-results').hidden = !data.closed_at;
   if (!data.closed_at) return;
@@ -645,7 +651,7 @@ function renderWinners(closedLots) {
     ? `<ul class="winner-list">${awards.map(lot => `
       <li class="winner-row">
         <div><small>Los ${displayNumber(lot.lot_number)}</small><strong>${escape(lot.title)}</strong></div>
-        <div><strong>${escape(lot.winner.name)}</strong><a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a></div>
+        <div><strong>${escape(lot.winner.name)}</strong>${contactLink(lot.winner)}</div>
         <strong class="winner-amount">${euro(lot.winner.amount)}</strong>
       </li>`).join('')}</ul>`
     : '<p class="muted">Es gab keine gültigen Gebote.</p>';
@@ -706,7 +712,7 @@ function renderAdminLot(lot) {
       <div><span class="price-label">${priceLabel(lot)}</span><strong class="big-price">${price(lot)}</strong></div>
       <div class="desk-winner">${lot.winner
         ? `<span class="price-label">${closed ? 'Käufer' : 'Führendes Gebot'}</span><strong>${escape(lot.winner.name)}</strong>
-          <a href="tel:${escape(lot.winner.phone)}">${escape(lot.winner.phone)}</a>`
+          ${contactLink(lot.winner)}`
         : `<span class="muted">${draft ? 'Für die Veröffentlichung vorbereiten' : demo ? 'Zur Vorführung' : 'Noch kein Gebot'}</span>`}</div>
     </div>
     <div class="desk-actions">${lotActions(lot)}</div>
@@ -895,6 +901,33 @@ function consentLabel(text, required = true) {
   return `<label class="consent"><input type="checkbox" name="consent" ${required ? 'required' : ''}>
     <span>${escape(text)}</span></label>`;
 }
+function contactFields(bid = {}, analog = false) {
+  const emailSelected = Boolean(bid.email);
+  return `<div class="contact-fields">
+    <fieldset class="contact-choice">
+      <legend>Kontaktweg</legend>
+      <div class="contact-options">
+        <label><input type="radio" name="contact_method" value="phone" ${emailSelected ? '' : 'checked'}> Telefon</label>
+        <label><input type="radio" name="contact_method" value="email" ${emailSelected ? 'checked' : ''}> E-Mail</label>
+      </div>
+    </fieldset>
+    <div ${emailSelected ? 'hidden' : ''}>
+      ${inputLabel('Telefonnummer', `<input type="tel" name="phone" autocomplete="${analog ? 'off' : 'tel'}" maxlength="40" value="${escape(bid.phone)}" ${emailSelected ? 'disabled' : 'required'}>`)}
+    </div>
+    <div ${emailSelected ? '' : 'hidden'}>
+      ${inputLabel('E-Mail-Adresse', `<input type="email" name="email" autocomplete="${analog ? 'off' : 'email'}" maxlength="254" value="${escape(bid.email)}" ${emailSelected ? 'required' : 'disabled'}>`)}
+    </div>
+  </div>`;
+}
+function syncContactFields(form, locked = false) {
+  const selected = form.elements.contact_method.value;
+  for (const method of ['phone', 'email']) {
+    const field = form.elements[method];
+    field.required = method === selected;
+    field.disabled = locked || !field.required;
+    field.closest('.field').parentElement.hidden = !field.required;
+  }
+}
 function listRecentBidders(form, savedBid) {
   const picker = $('#recent-bidder');
   const bids = data.role === 'team' ? [...data.onsite_contacts]
@@ -903,19 +936,25 @@ function listRecentBidders(form, savedBid) {
   bids.sort((a, b) => b.id - a.id);
   const contacts = new Map();
   for (const bid of bids) {
-    const digits = bid.phone.replace(/\D/g, '');
-    const key = JSON.stringify([bid.name.toLocaleLowerCase('de'), digits]);
+    const contact = bid.email || bid.phone.replace(/\D/g, '');
+    const key = JSON.stringify([bid.name.toLocaleLowerCase('de'), contact]);
     if (!contacts.has(key)) contacts.set(key, bid);
   }
   const choices = Array.from(contacts.values());
   picker.closest('.field').hidden = choices.length === 0;
   picker.replaceChildren(new Option('Bietende Person auswählen', ''),
-    ...choices.map((bid, index) => new Option(`${bid.name} · …${bid.phone.replace(/\D/g, '').slice(-4)}`, index)));
+    ...choices.map((bid, index) => {
+      const label = bid.email || `…${bid.phone.replace(/\D/g, '').slice(-4)}`;
+      return new Option(`${bid.name} · ${label}`, index);
+    }));
   picker.onchange = () => {
     if (picker.value === '' || saving) return;
     const bid = choices[Number(picker.value)];
     form.elements.name.value = bid.name;
     form.elements.phone.value = bid.phone;
+    form.elements.email.value = bid.email;
+    form.elements.contact_method.value = bid.email ? 'email' : 'phone';
+    syncContactFields(form);
     form.elements.consent.checked = false;
   };
 }
@@ -938,7 +977,7 @@ function showBid(lot, analog = false, opener) {
         ${analog ? inputLabel('Bereits vor Ort geboten', '<select id="recent-bidder" autocomplete="off"></select>') : ''}
         <div class="bid-contact">
           ${inputLabel('Vor- und Nachname', `<input name="name" autocomplete="${analog ? 'off' : 'name'}" maxlength="100" required>`)}
-          ${inputLabel('Telefonnummer', `<input type="tel" name="phone" autocomplete="${analog ? 'off' : 'tel'}" maxlength="40" required>`)}
+          ${contactFields({}, analog)}
         </div>
         ${consentLabel(analog
           ? 'Die bietende Person hat das Gebot verbindlich abgegeben und zahlt bei Zuschlag.'
@@ -951,15 +990,14 @@ function showBid(lot, analog = false, opener) {
   const form = $('#bid-form');
   let idempotencyKey = requestId();
   let previous;
-  if (analog) {
-    listRecentBidders(form);
-    form.addEventListener('input', event => {
-      if (event.target === form.elements.name || event.target === form.elements.phone) {
-        $('#recent-bidder').value = '';
-        form.elements.consent.checked = false;
-      }
-    });
-  }
+  if (analog) listRecentBidders(form);
+  form.addEventListener('input', event => {
+    if (event.target.name === 'contact_method') syncContactFields(form);
+    if (analog && ['name', 'contact_method', 'phone', 'email'].includes(event.target.name)) {
+      $('#recent-bidder').value = '';
+      form.elements.consent.checked = false;
+    }
+  });
   form.querySelector('.bid-quick').onclick = event => {
     const button = event.target.closest('[data-bid-add]');
     if (!button || saving) return;
@@ -975,6 +1013,7 @@ function showBid(lot, analog = false, opener) {
   updateBidDialog();
   bindForm(form, async fields => {
     if (analog) $('#manual-saved').hidden = true;
+    fields.delete('contact_method');
     const payload = Object.fromEntries(fields);
     payload.consent = fields.has('consent');
     const current = JSON.stringify(payload);
@@ -993,7 +1032,9 @@ function showBid(lot, analog = false, opener) {
       form.elements.amount.value = inputEuro(minimum);
       idempotencyKey = requestId();
       previous = undefined;
-      listRecentBidders(form, !online && !result.void ? { id: result.id, name, phone: payload.phone.trim() } : undefined);
+      listRecentBidders(form, !online && !result.void ? {
+        id: result.id, name, phone: (payload.phone ?? '').trim(), email: (payload.email ?? '').trim(),
+      } : undefined);
       const message = $('#manual-saved');
       notice(message, result.void ? 'Dieses Gebot wurde inzwischen storniert.'
         : `Gebot #${result.id} gespeichert · ${euro(result.amount)} · ${name}`, result.void);
@@ -1031,6 +1072,7 @@ function updateBidDialog() {
     : closed ? 'Dieses Los ist beendet.' : 'Online-Gebote sind pausiert.';
   form.querySelector('[type=submit]').disabled = saving || blocked;
   form.querySelectorAll('input, select, [data-bid-add]').forEach(control => { control.disabled = saving || blocked; });
+  syncContactFields(form, saving || blocked);
 }
 
 function readPhoto(file) {
@@ -1171,7 +1213,7 @@ function correctBid(lot, bid) {
         <legend>Ersatzgebot vor Ort</legend>
         ${inputLabel('Neuer Betrag in Euro', `<input name="amount" inputmode="decimal" value="${inputEuro(bid.amount)}" required>`)}
         ${inputLabel('Name', `<input name="name" maxlength="100" value="${escape(bid.name)}" required>`)}
-        ${inputLabel('Telefonnummer', `<input name="phone" type="tel" maxlength="40" value="${escape(bid.phone)}" required>`)}
+        ${contactFields(bid, true)}
         ${consentLabel('Die bietende Person hat das korrigierte Gebot verbindlich bestätigt.')}
       </fieldset>
       ${formMessage()}
@@ -1183,11 +1225,16 @@ function correctBid(lot, bid) {
     replacement.hidden = !toggle.checked;
     replacement.disabled = !toggle.checked;
   };
+  const form = $('#correction-form');
+  form.addEventListener('input', event => {
+    if (event.target.name === 'contact_method') syncContactFields(form);
+  });
   const id = requestId();
-  bindForm($('#correction-form'), async fields => {
-    const { reason, name, phone, amount, consent } = Object.fromEntries(fields);
+  bindForm(form, async fields => {
+    fields.delete('contact_method');
+    const { reason, consent, ...replacementBid } = Object.fromEntries(fields);
     const payload = { reason };
-    if (toggle.checked) payload.replacement = { name, phone, amount, consent: Boolean(consent), request_id: id };
+    if (toggle.checked) payload.replacement = { ...replacementBid, consent: Boolean(consent), request_id: id };
     await api('/api/admin/void/' + bid.id, payload);
     modal.close();
     toast(toggle.checked ? 'Gebot korrigiert.' : 'Gebot storniert.');
@@ -1496,7 +1543,7 @@ $('#privacy').onclick = () => {
   if (!details) return;
   showModal('Datenschutz & Teilnahme', `<div class="privacy-copy">
     <p>Verantwortlich: ${escape(details.organizer)}<br>Kontakt: ${escape(details.contact)}</p>
-    <p>Wir verarbeiten Namen, Telefonnummer, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger sind die Auktionsleitung und ggf. Hosting-Dienstleister. Daten werden nach Abwicklung gelöscht, soweit keine Aufbewahrungspflichten entgegenstehen.</p>
+    <p>Wir verarbeiten Namen, wahlweise Telefonnummer oder E-Mail-Adresse, Gebot, Zeit und Verbindlichkeitsbestätigung zur Durchführung der Auktion, Kontaktaufnahme und Abwicklung eines Zuschlags (Art. 6 Abs. 1 lit. b DSGVO). Zur Missbrauchsabwehr wird die IP kurzzeitig verarbeitet (Art. 6 Abs. 1 lit. f DSGVO). Empfänger sind die Auktionsleitung und ggf. Hosting-Dienstleister. Daten werden nach Abwicklung gelöscht, soweit keine Aufbewahrungspflichten entgegenstehen.</p>
     <p>Betroffene können Auskunft, Berichtigung, Löschung, Einschränkung und ggf. Datenübertragbarkeit verlangen und sich bei einer Datenschutzaufsicht beschweren. Soweit die Verarbeitung auf berechtigtem Interesse beruht, besteht ein Widerspruchsrecht.</p>
     <p>${escape(details.terms)} ${data?.closes_at ? 'Zum Auktionsende zählt das höchste gültige Gebot.' : 'Der Zuschlag wird von der Leitung erteilt.'} Die Mindeststeigerung beträgt 1 €. Bezahlt wird vor Ort. Fehlerhafte Gebote können vor Auktionsende nachvollziehbar storniert werden.</p>
     </div>`);
