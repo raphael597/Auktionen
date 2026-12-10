@@ -163,7 +163,7 @@ with db() as c:
     c.executescript('''CREATE TABLE IF NOT EXISTS trees(id INTEGER PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL,start INTEGER NOT NULL CHECK(start>0),photo BLOB,status TEXT NOT NULL DEFAULT 'open');
     CREATE TABLE IF NOT EXISTS tree_gallery(id INTEGER PRIMARY KEY AUTOINCREMENT,tree INTEGER NOT NULL REFERENCES trees(id),position INTEGER NOT NULL,image BLOB NOT NULL);
     CREATE INDEX IF NOT EXISTS gallery_order ON tree_gallery(tree,position,id);
-    CREATE TABLE IF NOT EXISTS bids(id INTEGER PRIMARY KEY,tree INTEGER NOT NULL REFERENCES trees(id),name TEXT NOT NULL,phone TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),source TEXT NOT NULL,created TEXT NOT NULL,consent TEXT NOT NULL,void INTEGER NOT NULL DEFAULT 0,reason TEXT,request_id TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS bids(id INTEGER PRIMARY KEY,tree INTEGER NOT NULL REFERENCES trees(id),name TEXT NOT NULL,phone TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),source TEXT NOT NULL,created TEXT NOT NULL,consent TEXT NOT NULL,void INTEGER NOT NULL DEFAULT 0,reason TEXT,request_id TEXT UNIQUE NOT NULL,email TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS bid_tree ON bids(tree,void,amount DESC,id);
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,created TEXT NOT NULL,action TEXT NOT NULL,tree INTEGER,detail TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -177,6 +177,9 @@ with db() as c:
     INSERT OR IGNORE INTO settings(key,value) SELECT 'last_tree_id',COALESCE(MAX(id),0) FROM trees;
     UPDATE settings SET value=MAX(CAST(value AS INTEGER),(SELECT COALESCE(MAX(id),0) FROM trees))
     WHERE key='last_tree_id';''')
+with db(write=True, notify=False) as c:
+    if not any(column['name'] == 'email' for column in c.execute('PRAGMA table_info(bids)')):
+        c.execute("ALTER TABLE bids ADD COLUMN email TEXT NOT NULL DEFAULT ''")
 def utc_now(): return datetime.now(timezone.utc)
 def now(): return utc_now().isoformat(timespec='seconds')
 def audit(c,action,tree=None,detail=''): c.execute('INSERT INTO audit(created,action,tree,detail) VALUES(?,?,?,?)',(now(),action,tree,detail))
@@ -553,7 +556,7 @@ def admin_data(role=Depends(auth)):
             """)]
         else:
             view['onsite_contacts'] = [dict(b) for b in c.execute(
-                "SELECT id,name,phone FROM bids WHERE source='analog' AND void=0 "
+                "SELECT id,name,phone,email FROM bids WHERE source='analog' AND void=0 "
                 'AND tree NOT IN (SELECT tree FROM trashed_lots) ORDER BY id DESC',
             )]
         return view
@@ -852,13 +855,33 @@ def purge_trash(p: dict, _=Depends(require_admin)):
             audit(c, 'Papierkorb endgültig gelöscht', detail=f'{len(deleted)} Lose')
         return {'deleted': len(deleted)}
 
+def bid_contact(payload):
+    phone = clean(payload.get('phone', ''), 40, required=False)
+    email = clean(payload.get('email', ''), 254, required=False)
+    if bool(phone) == bool(email):
+        fail(400, 'Bitte genau einen Kontaktweg angeben: Telefonnummer oder E-Mail-Adresse.')
+    if phone and (not re.fullmatch(r'[+0-9 ()/.-]{6,40}', phone) or len(re.sub(r'\D', '', phone)) < 6):
+        fail(400, 'Bitte eine gültige Telefonnummer eingeben.')
+    if email:
+        local, _, domain = email.partition('@')
+        atom = r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+"
+        label = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+        if (len(local) > 64 or not re.fullmatch(rf'{atom}(?:\.{atom})*', local)
+                or not re.fullmatch(rf'{label}(?:\.{label})+', domain)):
+            fail(400, 'Bitte eine gültige E-Mail-Adresse eingeben.')
+    return phone, email
+
 def add_bid(c,id,p,source):
-    t=tree(c,id,include_trashed=True); name=clean(p.get('name'),100); phone=clean(p.get('phone'),40); a=amount(p.get('amount')); rid=clean(p.get('request_id'),80)
-    if len(name)<2 or not re.fullmatch(r'[+0-9 ()/.-]{6,40}',phone) or len(re.sub(r'\D','',phone))<6: fail(400,'Bitte gültige Telefonnummer und Namen eingeben.')
+    t=tree(c,id,include_trashed=True)
+    name = clean(p.get('name'), 100)
+    phone, email = bid_contact(p)
+    a = amount(p.get('amount'))
+    rid = clean(p.get('request_id'), 80)
+    if len(name) < 2: fail(400, 'Bitte einen gültigen Namen eingeben.')
     if p.get('consent') is not True: fail(400,'Verbindlichkeit muss bestätigt werden.')
     old=c.execute('SELECT * FROM bids WHERE request_id=?',(rid,)).fetchone()
     if old:
-        if (old['tree'],old['name'],old['phone'],old['amount'],old['source'])!=(id,name,phone,a,source): fail(409,'Anfrage-ID bereits verwendet.')
+        if (old['tree'],old['name'],old['phone'],old['email'],old['amount'],old['source'])!=(id,name,phone,email,a,source): fail(409,'Anfrage-ID bereits verwendet.')
         return {'id':old['id'],'amount':old['amount'],'void':bool(old['void'])}
     if t['trashed']: fail(404,'Baum nicht gefunden.')
     if t['status']!='open' or (source=='online' and paused(c)): fail(409,'Auktion ist geschlossen oder pausiert.')
@@ -867,7 +890,8 @@ def add_bid(c,id,p,source):
     timing = auction_timing(c)
     received_at = utc_now()
     require_running(timing, received_at)
-    bid=c.execute('INSERT INTO bids(tree,name,phone,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?)',(id,name,phone,a,source,received_at.isoformat(),TERMS,rid)).lastrowid
+    bid = c.execute('INSERT INTO bids(tree,name,phone,email,amount,source,created,consent,request_id) VALUES(?,?,?,?,?,?,?,?,?)',
+                    (id,name,phone,email,a,source,received_at.isoformat(),TERMS,rid)).lastrowid
     audit(c,'Gebot '+source,id,str(bid)); return {'id':bid,'amount':a,'void':False}
 
 def accept_bid(id, payload, source):
@@ -956,7 +980,7 @@ def pause(p:dict,_=Depends(require_admin)):
 @app.get('/api/admin/export')
 def export(_=Depends(require_admin)):
     import csv
-    s=io.StringIO(); w=csv.writer(s,delimiter=';'); w.writerow(['Los','Baum','Status','Name','Telefon','EUR','Quelle','Zeit'])
+    s=io.StringIO(); w=csv.writer(s,delimiter=';'); w.writerow(['Los','Baum','Status','Name','Telefon','EUR','Quelle','Zeit','E-Mail'])
     def safe(v):
         text = str(v)
         if text.startswith(('\t', '\r', '\n')) or normalize('NFKC', text).lstrip().startswith(('=', '+', '-', '@')):
@@ -972,5 +996,5 @@ def export(_=Depends(require_admin)):
             b = winner(c, t['id'])
             if b:
                 w.writerow([t['lot_number'], safe(t['title']), t['status'], safe(b['name']), safe(b['phone']),
-                            f"{b['amount']/100:.2f}".replace('.', ','), b['source'], b['created']])
+                            f"{b['amount']/100:.2f}".replace('.', ','), b['source'], b['created'], safe(b['email'])])
     return Response('\ufeff'+s.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="zuschlaege.csv"'})

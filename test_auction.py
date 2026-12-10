@@ -92,7 +92,8 @@ class AuctionTests(unittest.TestCase):
         self.assertNotIn(demo_id, [lot['id'] for lot in view['trees']])
         self.assertNotIn('Online Testperson', response.text)
         self.assertNotIn('+49111223344', response.text)
-        self.assertIn({'id': bid.json()['id'], 'name': onsite_bid['name'], 'phone': onsite_bid['phone']}, view['onsite_contacts'])
+        self.assertIn({'id': bid.json()['id'], 'name': onsite_bid['name'], 'phone': onsite_bid['phone'], 'email': ''},
+                      view['onsite_contacts'])
         lot = next(lot for lot in view['trees'] if lot['id'] == self.id)
         self.assertEqual(lot['highest'], 1100)
         self.assertNotIn('bids', lot)
@@ -108,6 +109,45 @@ class AuctionTests(unittest.TestCase):
                 self.assertEqual(team.get(path).status_code, 403)
         self.assertEqual(self.admin.get('/api/admin').json()['role'], 'admin')
         self.assertEqual(self.admin.get('/qr/0').status_code, 200)
+
+    def test_bids_require_one_contact_and_keep_it_in_staff_views(self):
+        path = f'/api/bid/{self.id}'
+        email = 'Bieter+baum@example.org'
+        online = self.payload()
+        del online['phone']
+        for contact in ({}, {'phone': '123'}, {'email': 'ohne-domain@example'},
+                        {'phone': '+4912345678', 'email': email}):
+            with self.subTest(contact=contact):
+                self.assertEqual(self.post(path, {**online, **contact}).status_code, 400)
+
+        online['email'] = email
+        accepted = self.post(path, online)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(self.post(path, online).json(), accepted.json())
+        self.assertEqual(self.post(path, {**online, 'email': 'changed@example.org'}).status_code, 409)
+
+        team = TestClient(app, base_url='https://auction.example.org')
+        login = team.post('/api/admin/login', json={'password': os.environ['TEAM_PASSWORD']}, headers=self.headers)
+        self.assertEqual(login.status_code, 200)
+        team_bid = {**online, 'email': '+vorort@example.org', 'amount': '11', 'request_id': str(uuid.uuid4())}
+        result = team.post(f'/api/admin/bid/{self.id}', json=team_bid, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        team_view = team.get('/api/admin')
+        self.assertIn({'id': result.json()['id'], 'name': team_bid['name'], 'phone': '', 'email': team_bid['email']},
+                      team_view.json()['onsite_contacts'])
+        self.assertNotIn(email, team_view.text)
+        for view in (self.client.get('/api/trees'), team.get('/api/presentation')):
+            self.assertNotIn(email, view.text)
+            self.assertNotIn(team_bid['email'], view.text)
+
+        lot = next(lot for lot in self.admin.get('/api/admin').json()['trees'] if lot['id'] == self.id)
+        self.assertEqual(lot['winner']['email'], team_bid['email'])
+        self.assertEqual(lot['winner']['phone'], '')
+        self.assertEqual(self.post(f'/api/admin/status/{self.id}',
+                                   {'action': 'closed', 'expected_winner': result.json()['id']}, True).status_code, 200)
+        csv = self.admin.get('/api/admin/export').text
+        self.assertIn(';Telefon;EUR;Quelle;Zeit;E-Mail', csv)
+        self.assertIn(";'+vorort@example.org", csv)
 
     def test_changing_passwords_does_not_promote_a_team_session(self):
         team_password = 'temporary-team-password'
